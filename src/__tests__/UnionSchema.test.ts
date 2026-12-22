@@ -5,6 +5,7 @@ import { InferInput, InferType } from '../InferType';
 import { CommonSchema, ExceptionContext, RequiredValidation } from '../core';
 import { array } from '../asserts/array';
 import { boolean } from '../asserts/boolean';
+import { oneOfTypes } from '../asserts/mix';
 import { number } from '../asserts/number';
 import { object } from '../asserts/object';
 import { string } from '../asserts/string';
@@ -237,6 +238,26 @@ describe('union', () => {
       expect(parse(schema, { a: 1 })[0]![0]!.code).toBe('c:requiredProperty');
       expect(toJSONSchema(schema).required).toEqual(['a', 'b']);
       expect(parse(source, {})).toEqual([null, {}]);
+    });
+
+    it('is not made optional by an optional schema under a member default', () => {
+      const inner = union([string().optional(), number()]).default(3);
+      const schema = object({ a: union([inner, number()]) });
+
+      expect(parse(schema, {})[0]![0]!.code).toBe('c:requiredProperty');
+      expect(toJSONSchema(schema).required).toEqual(['a']);
+      expect(codeGen(schema)).toMatch(/^{\n {2}a: /);
+      // @ts-expect-error the key is required
+      const input: InferInput<typeof schema> = {};
+      expect(input).toEqual({});
+    });
+
+    it('generates never for a member that required() leaves accepting nothing', () => {
+      const nothing = oneOfTypes(['undefined']);
+
+      expect(codeGen(required(object({ a: union([number(), nothing]), b: nothing })))).toBe(
+        '{\n  a: number | never;\n  b: never;\n};',
+      );
     });
 
     it('still lets the union have its own default, which cannot be undefined', () => {

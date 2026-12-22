@@ -86,10 +86,11 @@ function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDE
   if (schemaData.isNullable) nullish.push('null');
   if (schemaData.isOptional) nullish.push('undefined');
 
-  const type = (code ? [code, ...nullish] : nullish).join(' | ');
+  // `never` when nothing is left: `required()` takes the undefined out of `oneOfTypes(['undefined'])`, and
+  // printing nothing gave `a: ;`.
+  const type = (code ? [code, ...nullish] : nullish).join(' | ') || 'never';
   // As InferType: a union with an optional member may be left out too, unless its default fills it in.
-  const omittable = _admits(schema, 'isOptional') && schemaData.defaultValue === undefined;
-  const prefix = isProperty ? (omittable ? '?: ' : ': ') : '';
+  const prefix = isProperty ? (_admits(schema, 'isOptional') ? '?: ' : ': ') : '';
 
   return prefix + type;
 }
