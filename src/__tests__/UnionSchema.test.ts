@@ -1,12 +1,15 @@
+import Ajv2020 from 'ajv/dist/2020';
 import { expectEqualTypes, hasErrors } from '../../jest/setup';
-import { parse, parseOrFail, codeGen, BuildSchemaError, setLocale } from '../';
-import { InferType } from '../InferType';
+import { parse, parseOrFail, codeGen, BuildSchemaError, setLocale, toJSONSchema } from '../';
+import { InferInput, InferType } from '../InferType';
 import { CommonSchema, ExceptionContext, RequiredValidation } from '../core';
 import { array } from '../asserts/array';
 import { boolean } from '../asserts/boolean';
+import { oneOfTypes } from '../asserts/mix';
 import { number } from '../asserts/number';
 import { object } from '../asserts/object';
 import { string } from '../asserts/string';
+import { required } from '../asserts/object/required';
 import { union } from '../asserts/union';
 import { email } from '../asserts/string/email';
 import { min } from '../asserts/number/min';
@@ -163,6 +166,136 @@ describe('union', () => {
 
       expect(hasErrors(parse(base, null))).toBe(true);
       expect(parseOrFail(nullable, null)).toBeNull();
+    });
+  });
+
+  describe('a member that is nullable or optional', () => {
+    const nullable = union([number(), string().nullable()]);
+    const optional = union([number(), string().optional()]);
+
+    it('lets the union take what its type says it takes', () => {
+      expectEqualTypes<string | number | null, InferType<typeof nullable>>(true);
+      expectEqualTypes<string | number | undefined, InferType<typeof optional>>(true);
+      expect(parse(nullable, null)).toEqual([null, null]);
+      expect(parse(optional, undefined)).toEqual([null, undefined]);
+      expect(parse(union([number(), nullable]), null)).toEqual([null, null]);
+      expect(parse(union([number(), optional]), undefined)).toEqual([null, undefined]);
+    });
+
+    it('does not let the other one through', () => {
+      expect(parse(nullable, undefined)[0]![0]!.code).toBe('c:optional');
+      expect(parse(optional, null)[0]![0]!.code).toBe('c:nullable');
+    });
+
+    it('makes a property that may be missing, in validation and in JSON Schema', () => {
+      const schema = object({ a: optional, b: nullable });
+      const document = toJSONSchema(schema, { dialect: null });
+
+      expect(parse(schema, { b: null })).toEqual([null, { b: null }]);
+      expect(parse(schema, { a: 1 })[0]![0]!.code).toBe('c:requiredProperty');
+      expect(document.required).toEqual(['b']);
+      expect(new Ajv2020().compile(document)({ b: null })).toBe(true);
+    });
+
+    it('applies the transform of the member that takes null, and no assertion of the union', () => {
+      const seen = jest.fn();
+      const schema = union([
+        number(),
+        string()
+          .nullable()
+          .transformBeforeValidation((received: string | null) => received ?? 'none'),
+      ]).custom(seen);
+
+      expect(parse(schema, null)).toEqual([null, 'none']);
+      expect(seen).not.toHaveBeenCalled();
+    });
+
+    it('gives null to no member that does not take it', () => {
+      const trimmed = string().transformBeforeValidation((received: string) => received.trim());
+      const asText = string().transformBeforeValidation((received: unknown) => `${received as string}`);
+
+      expect(parse(union([trimmed, number().nullable()]), null)).toEqual([null, null]);
+      expect(parse(union([asText, number().nullable()]), null)).toEqual([null, null]);
+    });
+
+    it('makes the key optional in the inferred and generated types too', () => {
+      const schema = object({ a: optional, b: nullable, c: union([number(), optional]) });
+      type Expected = { a?: string | number | undefined; b: string | number | null; c?: string | number | undefined };
+
+      expectEqualTypes<Expected, InferType<typeof schema>>(true);
+      expectEqualTypes<Expected, InferInput<typeof schema>>(true);
+      expect(codeGen(schema)).toBe(
+        '{\n  a?: number | string | undefined;\n  b: number | string | null;\n  c?: number | number | string | undefined;\n};',
+      );
+    });
+
+    it('is made required by required(), without changing the source', () => {
+      const source = object({ a: optional, b: union([number(), optional]) });
+      const schema = required(source);
+
+      expectEqualTypes<{ a: string | number; b: string | number }, InferType<typeof schema>>(true);
+      expect(parse(schema, { b: 1 })[0]![0]!.code).toBe('c:requiredProperty');
+      expect(parse(schema, { a: 1 })[0]![0]!.code).toBe('c:requiredProperty');
+      expect(toJSONSchema(schema).required).toEqual(['a', 'b']);
+      expect(parse(source, {})).toEqual([null, {}]);
+    });
+
+    it('is not made optional by an optional schema under a member default', () => {
+      const inner = union([string().optional(), number()]).default(3);
+      const schema = object({ a: union([inner, number()]) });
+
+      expect(parse(schema, {})[0]![0]!.code).toBe('c:requiredProperty');
+      expect(toJSONSchema(schema).required).toEqual(['a']);
+      expect(codeGen(schema)).toMatch(/^{\n {2}a: /);
+      // @ts-expect-error the key is required
+      const input: InferInput<typeof schema> = {};
+      expect(input).toEqual({});
+    });
+
+    it('does not claim to take undefined because of a member default', () => {
+      const inner = union([string().optional(), number()]).default(3);
+      const outer = union([inner, number()]);
+      const plain = union([number().default(3), string()]);
+
+      expectEqualTypes<string | number, InferType<typeof outer>>(true);
+      expectEqualTypes<string | number, InferInput<typeof outer>>(true);
+      expectEqualTypes<string | number, InferInput<typeof plain>>(true);
+      expectEqualTypes<string | number | undefined, InferInput<typeof inner>>(true);
+      expect(codeGen(outer)).toBe('string | number | number;');
+      expect(parse(outer, undefined)[0]![0]!.code).toBe('c:optional');
+      expect(parse(plain, undefined)[0]![0]!.code).toBe('c:optional');
+    });
+
+    it('replaces an undefined that a member transform produced with the default', () => {
+      const blank = string()
+        .optional()
+        .transformBeforeValidation((received: string) => (received === '' ? undefined : received) as string);
+      const members = union([blank, number()]);
+
+      expect(parse(members, '')).toEqual([null, undefined]);
+      expect(parse(members.default(5), '')).toEqual([null, 5]);
+      expect(parse(members.default(5), 'a')).toEqual([null, 'a']);
+      expect(() => members.default('')).toThrow(BuildSchemaError);
+    });
+
+    it('generates never for a member that required() leaves accepting nothing', () => {
+      const nothing = oneOfTypes(['undefined']);
+
+      expect(codeGen(required(object({ a: union([number(), nothing]), b: nothing })))).toBe(
+        '{\n  a: number | never;\n  b: never;\n};',
+      );
+    });
+
+    it('still lets the union have its own default, which cannot be undefined', () => {
+      const schema = object({ a: optional.default(5) });
+
+      expect(parse(schema, {})).toEqual([null, { a: 5 }]);
+      expect(codeGen(schema)).toBe('{\n  a: number | string;\n};');
+      expectEqualTypes<{ a: number | string }, InferType<typeof schema>>(true);
+      const input: InferInput<typeof schema> = {};
+      const output: InferType<typeof schema> = parseOrFail(schema, input);
+      expect('a' in output).toBe(true);
+      expect(() => optional.default(undefined)).toThrow(BuildSchemaError);
     });
   });
 

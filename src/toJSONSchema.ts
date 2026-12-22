@@ -1,8 +1,10 @@
 import type { BaseType } from './commonTypes';
 import { CommonSchema, type ValidatorContext } from './core';
+import { _admits } from './helpers/admits';
 import { _cloneValue } from './helpers/cloneValue';
 import { BuildSchemaError } from './exceptions';
 import { ctxSymbol } from './helpers/constants';
+import { _unquoteStringLiteral } from './helpers/quoteStringLiteral';
 import { setOwnProperty } from './helpers/setOwnProperty';
 
 export interface JSONSchema {
@@ -16,6 +18,15 @@ export interface ToJSONSchemaOptions {
    * @default 'https://json-schema.org/draft/2020-12/schema'
    */
   dialect?: string | null;
+  /**
+   * Adds `'x-bguard-type': 'date'` to every `date()`, which is otherwise indistinguishable from a string
+   * holding a date-time: both are `{ type: 'string', format: 'date-time' }`.
+   *
+   * Off by default, because a strict validator refuses a document with a keyword it does not know, and
+   * `ajv` is strict unless told otherwise.
+   * @default false
+   */
+  vendorKeywords?: boolean;
 }
 
 /** What a bguard primitive is called in JSON Schema. */
@@ -36,6 +47,8 @@ interface Context {
   definitions: Record<string, JSONSchema>;
   /** Lazy type names currently being generated, so a self-reference emits a `$ref` instead of looping. */
   inProgress: Set<string>;
+  /** Whether to emit `x-bguard-type`. */
+  vendorKeywords: boolean;
 }
 
 /**
@@ -87,9 +100,7 @@ function literalOf(schemaData: ValidatorContext): JSONSchema | undefined {
   // equalTo stores one value, oneOfValues an array. String literals arrive already quoted for codeGen,
   // so the quotes have to come back off for JSON.
   const unquote = (value: unknown) =>
-    typeof value === 'string' && value.startsWith("'") && value.endsWith("'")
-      ? value.slice(1, -1).replace(/\\'/g, "'").replace(/\\\\/g, '\\')
-      : value;
+    typeof value === 'string' && value.startsWith("'") && value.endsWith("'") ? _unquoteStringLiteral(value) : value;
 
   if (Array.isArray(schemaData.strictTypeValue)) return { enum: schemaData.strictTypeValue.map(unquote) };
 
@@ -134,10 +145,12 @@ function baseOf(schemaData: ValidatorContext, context: Context): JSONSchema {
     // A restricted key set becomes named properties. There is no `required`, because validation checks
     // the keys that are present rather than demanding the whole set — the same reason InferType says
     // Partial.
-    if (keyLiteral?.enum)
+    if (keyLiteral)
       return {
         type: 'object',
-        properties: Object.fromEntries((keyLiteral.enum as unknown[]).map((key) => [String(key), valueSchema])),
+        properties: Object.fromEntries(
+          ((keyLiteral.enum ?? [keyLiteral.const]) as unknown[]).map((key) => [String(key), valueSchema]),
+        ),
         additionalProperties: false,
       };
 
@@ -157,7 +170,7 @@ function baseOf(schemaData: ValidatorContext, context: Context): JSONSchema {
       setOwnProperty(properties, key, generate(valueSchema, context));
 
       // A default supplies the value, so the caller need not send it — the same rule InferInput follows.
-      if (!valueSchemaData.isOptional && valueSchemaData.defaultValue === undefined) required.push(key);
+      if (!_admits(valueSchema, 'isOptional') && valueSchemaData.defaultValue === undefined) required.push(key);
     }
 
     const objectSchema: JSONSchema = { type: 'object', properties };
@@ -167,7 +180,12 @@ function baseOf(schemaData: ValidatorContext, context: Context): JSONSchema {
     return objectSchema;
   }
 
-  if (schemaData.date) return { type: 'string', format: 'date-time' };
+  if (schemaData.date) {
+    const dateSchema: JSONSchema = { type: 'string', format: 'date-time' };
+    if (context.vendorKeywords) dateSchema['x-bguard-type'] = 'date';
+
+    return dateSchema;
+  }
 
   const named = schemaData.type.filter((type) => type !== 'undefined');
   if (!named.length) return {};
@@ -222,7 +240,8 @@ function mergeNull(schema: JSONSchema): JSONSchema {
  *
  * `bigint` and `symbol` have no JSON Schema counterpart and raise a `BuildSchemaError` rather than
  * being quietly emitted as something they are not. A `date()` becomes `{ type: 'string', format:
- * 'date-time' }`, since JSON has no date type.
+ * 'date-time' }`, since JSON has no date type; pass `vendorKeywords: true` to have it marked with
+ * `'x-bguard-type': 'date'` as well.
  *
  * @example
  * const schema = object({ name: string().custom(minLength(2)), age: number().optional() });
@@ -236,7 +255,11 @@ function mergeNull(schema: JSONSchema): JSONSchema {
  * // }
  */
 export function toJSONSchema(schema: CommonSchema, options?: ToJSONSchemaOptions): JSONSchema {
-  const context: Context = { definitions: {}, inProgress: new Set() };
+  const context: Context = {
+    definitions: {},
+    inProgress: new Set(),
+    vendorKeywords: options?.vendorKeywords === true,
+  };
   const generated = generate(schema, context);
 
   const dialect = options?.dialect === undefined ? 'https://json-schema.org/draft/2020-12/schema' : options.dialect;

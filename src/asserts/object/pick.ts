@@ -3,6 +3,7 @@ import { CommonSchema, ObjectShapeSchemaType } from '../../core';
 import { BuildSchemaError } from '../../exceptions';
 import { ctxSymbol } from '../../helpers/constants';
 import { ObjectSchema } from './index';
+import { setOwnProperty } from '../../helpers/setOwnProperty';
 
 /**
  * @description Creates a new object schema keeping only the named properties.
@@ -43,7 +44,7 @@ export function pick<T extends ObjectShapeSchemaType, K extends keyof T & string
     if (!Object.prototype.hasOwnProperty.call(shape, key))
       throw new BuildSchemaError(`Unknown property '${key}' in pick method`);
 
-    picked[key] = shape[key] as CommonSchema;
+    setOwnProperty(picked, key, shape[key] as CommonSchema);
   }
 
   return _objectFrom(schema, picked, false) as unknown as WithObject<ObjectSchema, Pick<T, K>>;
@@ -88,6 +89,7 @@ export function _objectFrom(source: CommonSchema, shape: ObjectShapeSchemaType, 
     {
       type: [],
       requiredValidations: keepAssertions ? [...sourceData.requiredValidations] : [],
+      asyncValidations: keepAssertions && sourceData.asyncValidations ? [...sourceData.asyncValidations] : undefined,
       allowUnrecognizedObjectProps: sourceData.allowUnrecognizedObjectProps,
       meta: sourceData.meta ? { ...sourceData.meta } : undefined,
     },

@@ -1,5 +1,90 @@
 # bguard
 
+## 0.14.0 Input types for `coerceNumber` and `coerceDate`, and marked dates in JSON Schema
+
+### Added
+
+**`coerceNumber` and `coerceDate` take the input type as a type argument.** Both declare their input as
+`unknown`, so a form library reading `~standard.types.input` could not tell what the field holds.
+`coerceNumber<string | number>()` and `coerceDate<string | Date>()` say so. Only the declared type
+changes: validation and `toJSONSchema` are as before, and without the argument the input is still
+`unknown`.
+
+**`toJSONSchema(schema, { vendorKeywords: true })` marks every `date()` with `'x-bguard-type': 'date'`.**
+A `date()` and a string with `isValidDateTime()` both become `{ type: 'string', format: 'date-time' }`,
+and a tool reading the document could not tell a Date from text. It is off by default because `ajv` in
+its default strict mode refuses a document with a keyword it does not know.
+
+### Changed
+
+**A `transformBeforeValidation` callback must return a new value, not change the one it received.** Inside
+a `union`, a value changed in place may be judged by its old contents. It was already unreliable: the
+change stayed in the caller's input, and reached the next member, even when the member that made it lost.
+Write `(o) => ({ ...o, n: Number(o.n) })` rather than `(o) => { o.n = Number(o.n); return o; }`.
+
+**A custom assertion under a `union` may run fewer times**, since a repeated check of the same value is
+answered from memory.
+
+### Fixed
+
+**`InferInput` of a schema with several `transformBeforeValidation` calls is the first one's input.** The
+first transform receives the raw value, but the type was the intersection of every callback's parameter:
+`never` for a `string` transform followed by a `number` one. `coerceNumber()` followed by a transform
+taking a `number` now reports `unknown` rather than `number`, which is what it accepts.
+
+**`treeifyErrors` could write to `Object.prototype`, and `flattenErrors` could throw.** Under a `record`
+the path of an error holds keys from the payload. `{"__proto__": {"x": …}}` made `treeifyErrors` set
+`Object.prototype.properties`, and a key such as `constructor` made both functions throw a `TypeError`.
+Such keys are now ordinary entries. If you call either function on errors from untrusted input validated
+by a `record`, update.
+
+**One wrong type no longer hides every other error.** With `getAllErrors`, `parseAsync` and Standard
+Schema, a schema's assertions still ran on a value of the wrong type. `string().custom(contains('x'))`
+given a number threw inside `contains`, and all collected errors were replaced by a single
+"Something unexpected happened". A value of the wrong type is now reported once and its assertions are
+skipped, as was already so for objects and arrays.
+
+**Assertions that were silently skipped now run.** This can reject values that used to pass:
+
+- `custom` and `customAsync` on a `lazy` schema. They run once the schema behind it has passed.
+- `customAsync` on an object schema passed through `extend`, `partial`, `required` or `intersection`,
+  which kept only the synchronous assertions.
+
+**`default()` checks the value the way it is used**, without the schema's own transforms. A valid default
+was rejected when the transform expected the raw input, and an invalid one was accepted when the
+transform happened to repair it. A schema with `customAsync` can now have a default; the async
+assertions run on it when it is used.
+
+**A `union` takes `null` or `undefined` when one of its members does.** `union([string().nullable(),
+number()])` inferred `string | number | null` but rejected `null`; the same went for `optional()` and
+`undefined`. An object property holding a union with an optional member may now be left out.
+
+**A recursive `union` no longer takes exponential time.** When several members hold the same recursive
+property, as the members of an expression or a tree often do, each of them validated everything under it
+again, so the work doubled with every level of nesting: 311 bytes took about four seconds. What a union
+came to is now remembered while the outermost union is being tried. If you validate untrusted input with
+such a schema, update.
+
+The same value has to reach the same schema for this to help. The work still doubles with every level when
+a transform inside the recursion builds a new value for the recursive part — a copy, even a shallow one, a
+reshaped object, a string taken apart — or when a `lazy` getter builds a new schema on every call. Set a low
+`maxDepth` for such schemas if the input is untrusted.
+
+**Generated output:**
+
+- `codeGen` quotes property names that are not identifiers. `object({ 'my-key': … })` produced
+  TypeScript that does not parse.
+- `toJSONSchema` gives string literals back exactly. A line break or tab in `equalTo` or `oneOfValues`
+  came out as a backslash and a letter, so the document rejected the value bguard accepts.
+- `toJSONSchema` leaves out a `regExp` that does not compile in Unicode mode, such as `/\d\-\d/`. It made
+  `ajv` refuse the whole document.
+- `toJSONSchema` names the key of a `record` whose key is a single `equalTo` literal.
+
+**Smaller fixes:** `object` and `oneOfTypes` copy what they are given, so changing it afterwards does not
+change the schema; a property named `__proto__` survives `pick`, `omit`, `partial`, `required` and
+`intersection`; a message showing `{{r}}` no longer fails on a symbol or an object that cannot be
+converted to text.
+
 ## 0.13.0 New string, number and object assertions, a guide to writing your own, and stricter `coerceString`
 
 ### Added

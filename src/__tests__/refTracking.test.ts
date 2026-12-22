@@ -197,12 +197,12 @@ describe('recording ref reads', () => {
         string().custom((received: string, ctx: ExceptionContext) => {
           if (received !== ctx.ref('other')) ctx.addIssue('a match', received, 'u:mismatch');
         }),
-        number(),
+        string(),
       ]),
     });
 
-    // The value is a number, so the string member is tried, reads `other`, and loses.
-    expect(parseOrFail(schema, { other: 'x', value: 7 }, { refReads })).toEqual({ other: 'x', value: 7 });
+    // The first member is tried, reads `other`, and loses because the two differ.
+    expect(parseOrFail(schema, { other: 'x', value: 'y' }, { refReads })).toEqual({ other: 'x', value: 'y' });
     expect(refReads.map((read) => read.to)).toEqual(['other']);
   });
 });

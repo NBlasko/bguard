@@ -457,12 +457,96 @@ describe('coerce', () => {
       expect(parseOrFail(schema, '7')).toBe(7);
     });
 
+    it('keeps the input of the first transform, which is the one that receives the raw value', () => {
+      const plain = number()
+        .transformBeforeValidation((received: string) => Number(received))
+        .transformBeforeValidation((received: number) => received + 1)
+        .transformBeforeValidation((received: number) => received * 2);
+      const named = coerceNumber<string | number>().transformBeforeValidation((received: number) => received * 2);
+      const due = coerceDate<string | Date>().transformBeforeValidation((received: Date) => received);
+      const unnamed = coerceNumber().transformBeforeValidation((received: number) => received * 2);
+
+      expectEqualTypes<string, InferInput<typeof plain>>(true);
+      expectEqualTypes<string | number, InferInput<typeof named>>(true);
+      expectEqualTypes<string | Date, InferInput<typeof due>>(true);
+      expectEqualTypes<unknown, InferInput<typeof unnamed>>(true);
+      expectEqualTypes<number, InferType<typeof named>>(true);
+      expect(parseOrFail(plain, '4')).toBe(10);
+      expect(parseOrFail(named, '4')).toBe(8);
+      expect(parseOrFail(due, '2024-01-01')).toEqual(new Date('2024-01-01'));
+      expect(parseOrFail(unnamed, '4')).toBe(8);
+    });
+
     it('carries the input type through nesting', () => {
       const schema = object({ rows: array(object({ n: coerce.number() })) });
 
       expectEqualTypes<{ rows: { n: unknown }[] }, InferInput<typeof schema>>(true);
       expectEqualTypes<{ rows: { n: number }[] }, InferType<typeof schema>>(true);
       expect(parseOrFail(schema, { rows: [{ n: '1' }] })).toEqual({ rows: [{ n: 1 }] });
+    });
+  });
+
+  describe('a named input type', () => {
+    it('reports what a control holds for a number', () => {
+      const schema = coerceNumber<string | number>();
+
+      expectEqualTypes<string | number, InferInput<typeof schema>>(true);
+      expectEqualTypes<number, InferType<typeof schema>>(true);
+      expect(parseOrFail(schema, '3')).toBe(3);
+      expect(parseOrFail(schema, 3)).toBe(3);
+    });
+
+    it('reports what a control holds for a date', () => {
+      const schema = coerceDate<string | Date>();
+      const day = new Date('2024-01-01');
+
+      expectEqualTypes<string | Date, InferInput<typeof schema>>(true);
+      expectEqualTypes<Date, InferType<typeof schema>>(true);
+      expect(parseOrFail(schema, '2024-01-01')).toEqual(day);
+      expect(parseOrFail(schema, day)).toEqual(day);
+    });
+
+    it('changes no validation outcome', () => {
+      for (const value of ['abc', '', ' ', null, undefined, [], [5], {}, NaN, true, 7n]) {
+        expect(parse(coerceNumber<string | number>(), value)).toEqual(parse(coerceNumber(), value));
+      }
+      expect(hasErrors(parse(coerceNumber<string | number>(), 'abc'))).toBe(true);
+      expect(hasErrors(parse(coerceNumber<string | number>(), ''))).toBe(true);
+      expect(hasErrors(parse(coerceDate<string | Date>(), 'abc'))).toBe(true);
+      expect(hasErrors(parse(coerceDate<string | Date>(), '2021-02-30'))).toBe(true);
+    });
+
+    it('keeps unknown when the call sits where a type is expected', () => {
+      const schema = object({ n: coerceNumber(), d: coerceDate() });
+
+      expectEqualTypes<{ n: unknown; d: unknown }, InferInput<typeof schema>>(true);
+      expect(parseOrFail(schema, { n: '1', d: 0 })).toEqual({ n: 1, d: new Date(0) });
+    });
+
+    it('survives chaining, literals, the barrel object and Standard Schema', () => {
+      const schema = object({
+        size: coerce.number<string | number>().custom(min(1)),
+        fixed: coerceNumber<string>().equalTo(5),
+        page: coerceNumber<string | number>().default(1),
+        note: coerceNumber<string | number>().nullable(),
+        due: coerce.date<string | Date>().optional(),
+      });
+      type Input = {
+        size: string | number;
+        fixed: string;
+        page?: string | number | undefined;
+        note: string | number | null;
+        due?: string | Date | undefined;
+      };
+
+      expectEqualTypes<Input, InferInput<typeof schema>>(true);
+      expectEqualTypes<Input, NonNullable<(typeof schema)['~standard']['types']>['input']>(true);
+      expect(parseOrFail(schema, { size: '2', fixed: '5', note: null })).toEqual({
+        size: 2,
+        fixed: 5,
+        page: 1,
+        note: null,
+      });
     });
   });
 

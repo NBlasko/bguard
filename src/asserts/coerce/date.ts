@@ -43,12 +43,18 @@ function namesMissingDay(received: string): boolean {
  * Only strings and numbers (a timestamp in milliseconds) are converted. A boolean, array, object, bigint
  * or symbol is rejected rather than handed to `new Date`, which read `true` as 1 ms after the epoch.
  *
- * @returns A date schema that accepts `unknown` as its input type.
+ * The declared input type is `unknown`, because anything may be passed. Name a narrower one when you know
+ * what the source gives, such as a form control: `coerceDate<string | Date>()`. That changes
+ * `InferInput` and nothing else; validation treats every value the same either way.
+ *
+ * @template In The declared input type, `unknown` unless given.
+ * @returns A date schema that accepts `In` as its input type.
  * @example
  * parseOrFail(coerceDate(), '2024-01-01'); // Date
+ * parseOrFail(coerceDate<string | Date>(), '2024-01-01'); // Date, and InferInput is string | Date
  */
-export const coerceDate = () =>
-  date().transformBeforeValidation<unknown>((received) => {
+export const coerceDate = <In = unknown>() =>
+  date().transformBeforeValidation<In>((received: unknown) => {
     if (received === null || received instanceof Date) return received as Date;
     if (typeof received === 'string') return namesMissingDay(received) ? new Date(NaN) : new Date(received);
     if (typeof received === 'number') return new Date(received);

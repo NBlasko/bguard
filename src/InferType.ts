@@ -39,7 +39,7 @@ export type InferType<T> =
 
     : // union
     T extends WithUnion<unknown, readonly unknown[]>
-    ? ResolveNullish<T, InferType<ExtractFromUnion<T>[number]>>
+    ? ResolveNullish<T, FilledIn<T, InferType<ExtractFromUnion<T>[number]>>>
 
     : // record
     T extends WithRecord<unknown, unknown, unknown>
@@ -51,13 +51,34 @@ export type InferType<T> =
 
     : unknown;
 
+/** A default replaces undefined, so a union that has one never yields the undefined of a member. */
+type FilledIn<T, Y> = T extends WithDefault<unknown> ? Exclude<Y, undefined> : Y;
+
+/** A member's default does not let the union be left out, so what it adds to the member's input goes. */
+type MemberInput<T> = T extends unknown ? FilledIn<T, InferInput<T>> : never;
+
 type Merge<T> = T extends infer U ? { [K in keyof U]: U[K] } : never;
+
+/**
+ * Whether a value may stay absent: the schema is optional, or is a union with a member that is. A default
+ * fills the value in, so nothing under one counts.
+ */
+type AdmitsUndefined<T> =
+  T extends WithDefault<unknown>
+    ? false
+    : T extends WithUndefined<unknown>
+      ? true
+      : T extends WithUnion<unknown, infer M extends readonly unknown[]>
+        ? true extends AdmitsUndefined<M[number]>
+          ? true
+          : false
+        : false;
 
 type ExtractFromObject<T> =
   T extends WithObject<unknown, infer X>
     ? Merge<
-        { [K in keyof X as X[K] extends WithUndefined<unknown> ? never : K]: InferType<X[K]> } & {
-          [K in keyof X as X[K] extends WithUndefined<unknown> ? K : never]?: InferType<X[K]>;
+        { [K in keyof X as AdmitsUndefined<X[K]> extends true ? never : K]: InferType<X[K]> } & {
+          [K in keyof X as AdmitsUndefined<X[K]> extends true ? K : never]?: InferType<X[K]>;
         }
       >
     : unknown;
@@ -101,7 +122,7 @@ export type InferInput<T> =
     ? ResolveInputNullish<T, ExtractInputFromObject<T>>
 
     : T extends WithUnion<unknown, readonly unknown[]>
-    ? ResolveInputNullish<T, InferInput<ExtractFromUnion<T>[number]>>
+    ? ResolveInputNullish<T, MemberInput<ExtractFromUnion<T>[number]>>
 
     : T extends WithRecord<unknown, unknown, unknown>
     ? ResolveInputNullish<T, ExtractInputFromRecord<T>>
@@ -119,7 +140,7 @@ type ResolveInputNullish<T, Y> =
   T extends WithDefault<unknown> ? ResolveNullish<T, Y> | undefined : ResolveNullish<T, Y>;
 
 /** In the input, a property is optional when it may be omitted or when a default will fill it. */
-type OptionalOnInput<T> = T extends WithUndefined<unknown> ? true : T extends WithDefault<unknown> ? true : false;
+type OptionalOnInput<T> = T extends WithDefault<unknown> ? true : AdmitsUndefined<T>;
 
 type ExtractInputFromObject<T> =
   T extends WithObject<unknown, infer X>

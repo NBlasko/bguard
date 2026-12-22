@@ -1,5 +1,11 @@
 import { ctxSymbol } from './helpers/constants';
 import { type CommonSchema, type ValidatorContext } from './core';
+import { _admits } from './helpers/admits';
+import { _quoteStringLiteral } from './helpers/quoteStringLiteral';
+
+/** A property name as TypeScript source: `my-key` is not an identifier, so it has to be quoted. */
+const identifier = /^[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*$/u;
+const propertyName = (key: string) => (identifier.test(key) ? key : _quoteStringLiteral(key));
 
 function generateBaseType(schemaData: ValidatorContext) {
   if (schemaData.date) return 'Date';
@@ -20,7 +26,7 @@ function generateBaseType(schemaData: ValidatorContext) {
 
 const INDENT_DEFAULT = `  `;
 
-function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDENT_DEFAULT): string {
+function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDENT_DEFAULT, filledIn = false): string {
   const schemaData = schema[ctxSymbol];
   // The property prefix is kept out of `code`, which holds only the type. Mixing them meant the
   // emptiness check below could not tell a missing type from a bare `?: `.
@@ -38,7 +44,9 @@ function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDE
   }
 
   if (schemaData.union) {
-    const members = schemaData.union.map((memberSchema) => innerGenerator(memberSchema, false, indent));
+    // A default replaces undefined, so a union that has one never yields the undefined of a member.
+    const filled = filledIn || schemaData.defaultValue !== undefined;
+    const members = schemaData.union.map((memberSchema) => innerGenerator(memberSchema, false, indent, filled));
     code = code + members.join(' | ');
   }
 
@@ -62,7 +70,12 @@ function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDE
   if (schemaData.object) {
     code = code + '{\n';
     for (const [keyOfSchema, valueOfSchema] of Object.entries(schemaData.object)) {
-      code = code + indent + keyOfSchema + innerGenerator(valueOfSchema, true, indent + INDENT_DEFAULT) + ';\n';
+      code =
+        code +
+        indent +
+        propertyName(keyOfSchema) +
+        innerGenerator(valueOfSchema, true, indent + INDENT_DEFAULT) +
+        ';\n';
     }
     code = code + indent.slice(0, -INDENT_DEFAULT.length) + '}';
   }
@@ -73,10 +86,13 @@ function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDE
   // nothing but 'undefined' — does not come out as a leading `| undefined`, which does not parse.
   const nullish: string[] = [];
   if (schemaData.isNullable) nullish.push('null');
-  if (schemaData.isOptional) nullish.push('undefined');
+  if (schemaData.isOptional && !filledIn) nullish.push('undefined');
 
-  const type = (code ? [code, ...nullish] : nullish).join(' | ');
-  const prefix = isProperty ? (schemaData.isOptional ? '?: ' : ': ') : '';
+  // `never` when nothing is left: `required()` takes the undefined out of `oneOfTypes(['undefined'])`, and
+  // printing nothing gave `a: ;`.
+  const type = (code ? [code, ...nullish] : nullish).join(' | ') || 'never';
+  // As InferType: a union with an optional member may be left out too, unless its default fills it in.
+  const prefix = isProperty ? (_admits(schema, 'isOptional') ? '?: ' : ': ') : '';
 
   return prefix + type;
 }

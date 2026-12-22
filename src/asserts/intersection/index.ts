@@ -1,8 +1,9 @@
 import { IntersectShapes, WithObject } from '../../commonTypes';
-import { CommonSchema, ObjectShapeSchemaType, RequiredValidation } from '../../core';
+import { AsyncRequiredValidation, CommonSchema, ObjectShapeSchemaType, RequiredValidation } from '../../core';
 import { ObjectSchema } from '../object/index';
 import { BuildSchemaError } from '../../exceptions';
 import { ctxSymbol } from '../../helpers/constants';
+import { setOwnProperty } from '../../helpers/setOwnProperty';
 
 type ObjectSchemaLike = WithObject<CommonSchema, ObjectShapeSchemaType>;
 
@@ -39,6 +40,7 @@ export function intersection<T extends [ObjectSchemaLike, ...ObjectSchemaLike[]]
 
   const mergedShape: ObjectShapeSchemaType = {};
   const mergedValidations: RequiredValidation[] = [];
+  const mergedAsyncValidations: AsyncRequiredValidation[] = [];
   let allowUnrecognized = false;
 
   intersectionSchemas.forEach((intersectionSchema, index) => {
@@ -58,10 +60,11 @@ export function intersection<T extends [ObjectSchemaLike, ...ObjectSchemaLike[]]
       if (Object.prototype.hasOwnProperty.call(mergedShape, key))
         throw new BuildSchemaError(`Duplicate property '${key}' in intersection method`);
 
-      mergedShape[key] = valueSchema;
+      setOwnProperty(mergedShape, key, valueSchema);
     }
 
     mergedValidations.push(...memberData.requiredValidations);
+    mergedAsyncValidations.push(...(memberData.asyncValidations ?? []));
     allowUnrecognized = allowUnrecognized || Boolean(memberData.allowUnrecognizedObjectProps);
   });
 
@@ -71,6 +74,7 @@ export function intersection<T extends [ObjectSchemaLike, ...ObjectSchemaLike[]]
     {
       type: [],
       requiredValidations: mergedValidations,
+      asyncValidations: mergedAsyncValidations,
       allowUnrecognizedObjectProps: allowUnrecognized || undefined,
     },
     mergedShape,

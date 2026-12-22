@@ -33,6 +33,7 @@ Table of contents
  * [Deriving Object Schemas](#h3_object_utilities)
  * [Formatting Errors](#h3_formatting_errors)
  * [Coercion](#h3_coercion)
+    * [Naming the input type](#h4_coerce_input_type)
  * [InferInput and InferOutput](#h3_infer_input)
  * [Async Validation](#h3_async)
  * [JSON Schema](#h3_json_schema)
@@ -504,6 +505,8 @@ This method is particularly useful for normalizing or preparing data before vali
 
 > **Notice:** Like default, `transformBeforeValidation` should be placed at the end of the chain. This ensures that the transformation is correctly applied after all other type checks are resolved, preserving the expected type.
 
+> **Notice:** Return a new value; do not change the received one. It is the caller's, and inside a `union` a value changed in place may be judged by its old contents. Write `(o) => ({ ...o, n: Number(o.n) })`, not `(o) => { o.n = Number(o.n); return o; }`.
+
 _Example_:
 
 ```typescript
@@ -546,6 +549,10 @@ const shapeSchema = union([
 
 > **Notice:** A member whose `transformBeforeValidation` coerces the value will match everything, so
 > nothing after it is ever reached. Order members from most to least specific.
+
+A union takes `null` when a member is `nullable()`, and may be left out when a member is `optional()`, as
+its inferred type says. A member's `default()` does not make the union optional; put the default on the
+union.
 
 #### <a id="h4_record"> record(keySchema, valueSchema) </a>
 
@@ -641,6 +648,11 @@ generation would descend into the schema again and never finish, which is why it
 
 > **Notice:** Recursive *schemas* are supported; cyclic *values* are not. Validation follows the data,
 > so a value containing a cycle recurses until the call stack is exhausted.
+
+> **Notice:** Have the getter return the same schema every time, as above, not build a new one. Inside a
+> recursive `union`, a schema built anew on every call is validated anew too, and the work doubles with every
+> level of the input. The same happens when a transform inside the recursion builds a new value for the
+> recursive part, even a shallow copy. Set a low `maxDepth` for such a schema if the input is untrusted.
 
 ### <a id="h3_standard_schema"> Standard Schema </a>
 
@@ -830,6 +842,30 @@ string `'null'` or the number `0`.
 > deliberately narrower than passing the value through `Boolean`, which would accept every input and
 > read `'false'` as `true`.
 
+#### <a id="h4_coerce_input_type"> Naming the input type </a>
+
+A coercing schema declares its input as `unknown`, since it takes anything. A form library that reads the
+input type then cannot tell what the field holds. `coerceNumber` and `coerceDate` take the input type as a
+type argument, for when you know what the source gives:
+
+```typeScript
+import { coerceNumber } from 'bguard/coerce/number';
+import { coerceDate } from 'bguard/coerce/date';
+import { object } from 'bguard/object';
+import type { InferType, InferInput } from 'bguard/InferType';
+
+const orderSchema = object({
+  size: coerceNumber<string | number>(),
+  delivery: coerceDate<string | Date>(),
+});
+
+type OrderInput = InferInput<typeof orderSchema>; // { size: string | number; delivery: string | Date }
+type Order = InferType<typeof orderSchema>;       // { size: number; delivery: Date }
+```
+
+Only the declared type changes. Validation and `toJSONSchema` are the same with or without it, and
+`'abc'` is still rejected.
+
 ### <a id="h3_infer_input"> InferInput and InferOutput </a>
 
 `InferType` is the type a schema *produces*, which is what `parse` returns. `InferInput` is the type it
@@ -848,8 +884,8 @@ type Input = InferInput<typeof schema>;   // { q: string; page?: unknown }
 ```
 
 A default makes a property optional on the input and present on the output. A coercing schema accepts
-`unknown` and yields its target type. Everywhere else the two coincide, so `InferType` needs no
-thought unless you are generating something from the input side — a form, or a client. `InferOutput` is
+`unknown`, or the [input type you name](#h4_coerce_input_type), and yields its target type. Everywhere
+else the two coincide, so `InferType` needs no thought unless you are generating something from the input side — a form, or a client. `InferOutput` is
 available as a name for symmetry and is the same type as `InferType`.
 
 Both are reported through Standard Schema, so a consumer asks for what the schema takes rather than
@@ -932,6 +968,11 @@ The document is a faithful description of what it can express, not a complete on
 
 `bigint` raises a `BuildSchemaError`, since it is not representable in JSON at all and emitting
 `integer` would be a lie. A `date()` becomes `{ type: 'string', format: 'date-time' }`.
+
+That is also what `string().custom(isValidDateTime())` gives. Pass `vendorKeywords: true` to tell them
+apart: every `date()`, `coerceDate()` included, then carries `'x-bguard-type': 'date'` and a string does
+not. It is off by default because `ajv` in its default strict mode refuses a document with a keyword it
+does not know; `ajv.addKeyword('x-bguard-type')` makes it accept this one.
 
 Pass `dialect: null` to leave out `$schema`, which is what you want when embedding the result in an
 OpenAPI `components.schemas` entry.

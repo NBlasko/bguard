@@ -1,8 +1,10 @@
+import { _admits } from './helpers/admits';
 import { isValidDateInner } from './helpers/isValidDateInner';
 import { _cloneValue } from './helpers/cloneValue';
 import { _timeOf } from './helpers/intrinsics';
 import {
   BaseType,
+  FirstInput,
   MetaContext,
   TransformCallback,
   TranslationErrorMap,
@@ -23,6 +25,7 @@ import { getTranslationByLocale } from './translationMap';
 import { ctxSymbol } from './helpers/constants';
 import { pickPath } from './helpers/pickPath';
 import { setOwnProperty } from './helpers/setOwnProperty';
+import { UnionMemo } from './helpers/unionMemo';
 import type { BguardStandardIssue, BguardStandardProps, BguardStandardResult } from './standardSchema';
 import type { RefRead } from './refTracking';
 
@@ -36,8 +39,20 @@ function replacePlaceholders(template: string, replacements: Record<string, unkn
   return template.replace(replacePlaceholdersRegex, (_, key: string) =>
     // An own-property check: `in` also found `constructor` and `toString` on the prototype, so a message
     // containing `{{constructor}}` had the source of the Object function spliced into it.
-    Object.prototype.hasOwnProperty.call(replacements, key) ? `${replacements[key] as string}` : `{{${key}}}`,
+    Object.prototype.hasOwnProperty.call(replacements, key) ? textOf(replacements[key]) : `{{${key}}}`,
   );
+}
+
+/**
+ * A value as message text, whatever it is. Converting `{"toString": 1, "valueOf": 1}` or an object with
+ * no prototype throws, so a payload could turn a validation error into 'Something unexpected happened'.
+ */
+function textOf(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
 }
 
 /**
@@ -82,6 +97,8 @@ export class ExceptionContext {
     /** The depth this parse stops at. Carried on the context because `path.length` is the depth, so
      * the limit belongs next to the thing it is compared against. */
     public readonly maxDepth: number = defaultMaxDepth,
+    /** What the unions at this location and under it came to, while inside a union. See `UnionMemo`. */
+    public readonly unionMemo?: UnionMemo,
   ) {}
 
   /**
@@ -102,6 +119,7 @@ export class ExceptionContext {
       this.pending,
       this.refReads,
       this.maxDepth,
+      this.unionMemo,
     );
   }
 
@@ -137,6 +155,7 @@ export class ExceptionContext {
       this.pending,
       this.refReads,
       this.maxDepth,
+      this.unionMemo?.at(pathSegment),
     );
   }
 
@@ -355,8 +374,67 @@ function runValidations(schemaData: ValidatorContext, receivedValue: unknown, ex
   if (schemaData.asyncValidations?.length) exCtx.enqueueAsync(schemaData.asyncValidations, receivedValue);
 }
 
+/** What trying the members of a union came to. */
+interface MembersOutcome {
+  matched: boolean;
+  value?: unknown;
+  /** The async validations the winning member reached. */
+  pending: PendingValidation[];
+}
+
+/** An outcome with the value it was reached for, as it was before the union's own transforms. */
+export interface UnionOutcome extends MembersOutcome {
+  received: unknown;
+}
+
+/** Tries the members in order; the first that reports nothing wins. */
+function tryMembers(
+  members: CommonSchema[],
+  receivedValue: unknown,
+  exCtx: ExceptionContext,
+  meta?: MetaContext,
+): MembersOutcome {
+  const attemptErrors: ValidationErrorData[] = [];
+  // Started by the outermost union, since nothing is visited twice outside one. See `UnionMemo`.
+  const memo = exCtx.unionMemo ?? (typeof receivedValue === 'object' ? new UnionMemo() : undefined);
+
+  for (const memberSchema of members) {
+    // Only a member that takes null is given one: the transforms of the others were written for a value.
+    if (receivedValue === null && !_admits(memberSchema, 'isNullable')) continue;
+
+    const errorsBefore = attemptErrors.length;
+    // Async validations reached inside a member are collected separately and only kept if that member
+    // wins. Sharing the outer list would let a rejected member's validations run and report issues.
+    const pending: PendingValidation[] = [];
+    // Each member is tried against a context that collects instead of throwing, so a member that
+    // does not match is not fatal. Only a member that produces nothing wins.
+    const attemptCtx = new ExceptionContext(
+      exCtx.initialReceived,
+      exCtx.t,
+      exCtx.pathToError,
+      attemptErrors,
+      meta,
+      // Carried over, so an async validation inside the winning member keeps the right location.
+      exCtx.path,
+      exCtx.pending && pending,
+      // NOT held back like the errors and the pending validations are. A read is a fact about what
+      // ran, and a member that loses still read what it read — so recording it keeps the graph on
+      // the safe side, where a dependency is known rather than missed. See `refTracking.ts`.
+      exCtx.refReads,
+      exCtx.maxDepth,
+      memo,
+    );
+
+    const value = innerCheck(memberSchema, receivedValue, attemptCtx);
+    if (attemptErrors.length === errorsBefore) return { matched: true, value, pending };
+  }
+
+  return { matched: false, pending: [] };
+}
+
 function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: ExceptionContext): unknown {
   const schemaData = schema[ctxSymbol];
+  const untransformed = receivedValue;
 
   // Nothing to transform when the value is absent. Running the list anyway turned `undefined` into
   // whatever the callback made of it, so an optional string with a `val + ''` transform parsed to
@@ -369,7 +447,7 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
 
   if (receivedValue === undefined) {
     if (schemaData.defaultValue === undefined) {
-      if (!schemaData.isOptional) exCtx.addIssue('Required', receivedValue, 'c:optional');
+      if (!_admits(schema, 'isOptional')) exCtx.addIssue('Required', receivedValue, 'c:optional');
       return receivedValue;
     }
 
@@ -399,22 +477,33 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
     return receivedValue;
   }
 
-  if (receivedValue === null) {
+  // A null that only a member of a union takes goes on to the members, so the one that takes it also
+  // applies its transforms, as it would on its own.
+  if (receivedValue === null && (schemaData.isNullable || !_admits(schema, 'isNullable'))) {
     if (!schemaData.isNullable) exCtx.addIssue('Not null', receivedValue, 'c:nullable');
     return receivedValue;
   }
 
   if (schemaData.date) {
-    if (!isValidDateInner(receivedValue)) exCtx.addIssue('Date', receivedValue, 'c:date');
+    if (!isValidDateInner(receivedValue)) {
+      exCtx.addIssue('Date', receivedValue, 'c:date');
+      return receivedValue;
+    }
   }
 
   const typeOfVal = typeof receivedValue;
 
   if (schemaData.type.length) {
-    if (!schemaData.type.includes(typeOfVal)) exCtx.addIssue(schemaData.type, typeOfVal, 'c:invalidType');
+    if (!schemaData.type.includes(typeOfVal)) {
+      exCtx.addIssue(schemaData.type, typeOfVal, 'c:invalidType');
+      // Reported and then abandoned, as for a container of the wrong type. The assertions are written for
+      // the declared type: `contains` called `includes` on a number, threw, and every issue collected so
+      // far was replaced by a single 'Something unexpected happened'.
+      return receivedValue;
+    }
     // NaN is a number by typeof, and every comparison against it is false, so it slipped past
     // min, max, positive and negative alike.
-    else if (typeOfVal === 'number' && Number.isNaN(receivedValue)) exCtx.addIssue('number', receivedValue, 'c:nan');
+    if (typeOfVal === 'number' && Number.isNaN(receivedValue)) exCtx.addIssue('number', receivedValue, 'c:nan');
     // ±Infinity is rejected too. JSON cannot carry it, so it never arrives in a payload honestly, and a
     // value that passes `number()` is expected to be usable in arithmetic. `oneOfTypes(['number'])` and
     // `coerceNumber()` (for `'Infinity'`) share this check.
@@ -430,7 +519,16 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
     if (!(schemaData.lazy.resolved instanceof CommonSchema))
       throw new BuildSchemaError('Invalid schema returned from lazy method');
 
-    return innerCheck(schemaData.lazy.resolved, receivedValue, exCtx);
+    const errorsBefore = exCtx.errors?.length;
+    const parsedLazy = innerCheck(schemaData.lazy.resolved, receivedValue, exCtx);
+
+    // The lazy schema's own assertions, which used to be skipped without a word. They run after the
+    // schema behind it, and only if that one passed: until then the value is not known to be of the type
+    // they are written for.
+    if (parsedLazy !== undefined && parsedLazy !== null && exCtx.errors?.length === errorsBefore)
+      runValidations(schemaData, parsedLazy, exCtx);
+
+    return parsedLazy;
   }
 
   if (schemaData.tuple) {
@@ -463,45 +561,28 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
 
   if (schemaData.union) {
     // The union's own asserts see the value whichever member ends up matching, so they are declared
-    // over `unknown` and run before any member is tried.
-    runValidations(schemaData, receivedValue, exCtx);
+    // over `unknown` and run before any member is tried. Not for null, which no assertion is given.
+    if (receivedValue !== null) runValidations(schemaData, receivedValue, exCtx);
 
-    const attemptErrors: ValidationErrorData[] = [];
-    for (const memberSchema of schemaData.union) {
-      const errorsBefore = attemptErrors.length;
-      // Async validations reached inside a member are collected separately and only kept if that member
-      // wins. Sharing the outer list would let a rejected member's validations run and report issues.
-      const attemptPending: PendingValidation[] = [];
-      // Each member is tried against a context that collects instead of throwing, so a member that
-      // does not match is not fatal. Only a member that produces nothing wins.
-      const attemptCtx = new ExceptionContext(
-        exCtx.initialReceived,
-        exCtx.t,
-        exCtx.pathToError,
-        attemptErrors,
-        schemaData.meta,
-        // Carried over, so an async validation inside the winning member keeps the right location.
-        exCtx.path,
-        exCtx.pending && attemptPending,
-        // NOT held back like the errors and the pending validations are. A read is a fact about what
-        // ran, and a member that loses still read what it read — so recording it keeps the graph on
-        // the safe side, where a dependency is known rather than missed. See `refTracking.ts`.
-        exCtx.refReads,
-        exCtx.maxDepth,
-      );
-
-      const parsedMember = innerCheck(memberSchema, receivedValue, attemptCtx);
-      if (attemptErrors.length === errorsBefore) {
-        for (const entry of attemptPending) {
-          exCtx.pending?.push({ ...entry, ctx: entry.ctx.withErrors(exCtx.errors) });
-        }
-
-        return parsedMember;
-      }
+    let outcome = exCtx.unionMemo?.recall(schema, untransformed);
+    if (!outcome) {
+      outcome = { received: untransformed, ...tryMembers(schemaData.union, receivedValue, exCtx, schemaData.meta) };
+      if (typeof receivedValue === 'object') exCtx.unionMemo?.remember(schema, outcome);
     }
 
-    exCtx.addIssue('One of the union members', receivedValue, 'c:union');
-    return receivedValue;
+    if (!outcome.matched) {
+      exCtx.addIssue('One of the union members', receivedValue, 'c:union');
+      return receivedValue;
+    }
+
+    // A member's transform may turn a value into undefined, which the union's default replaces as it does
+    // one that came in. Asked only of a value, so the default itself cannot bring this back.
+    if (outcome.value === undefined && untransformed !== undefined && schemaData.defaultValue !== undefined)
+      return innerCheck(schema, undefined, exCtx);
+
+    for (const entry of outcome.pending) exCtx.pending?.push({ ...entry, ctx: entry.ctx.withErrors(exCtx.errors) });
+
+    return outcome.value;
   }
 
   if (schemaData.record) {
@@ -595,7 +676,7 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
       const receivedObjectValuePropery = receivedObject[keyOfSchema];
       if (
         receivedObjectValuePropery === undefined &&
-        !valueSchemaData.isOptional &&
+        !_admits(valueOfSchema, 'isOptional') &&
         // A property with a default is not missing: innerCheck substitutes the value below. The
         // check used to run first and reject it, so default() could never apply to a property.
         valueSchemaData.defaultValue === undefined
@@ -818,11 +899,15 @@ export class CommonSchema {
       throw new BuildSchemaError(`Cannot call method 'default' after method 'optional'`);
     }
 
+    let checked: unknown;
     try {
-      parseOrFail(this, defaultValue);
+      checked = checkDefault(this, defaultValue);
     } catch (e) {
       throw new BuildSchemaError((e as Error).message);
     }
+    // Reached only by a union with an optional member; anything else has rejected undefined above. A default
+    // that is undefined, or that a member turns into it, would supply nothing.
+    if (checked === undefined) throw new BuildSchemaError('Default value cannot be undefined');
 
     const next = this.clone();
     // Copied, so changing the value passed in afterwards — at any depth — does not change the schema.
@@ -834,6 +919,9 @@ export class CommonSchema {
    * Applies a transformation to the input value before any validation occurs.
    * The transformation should return a value of the same type as the inferred type of the schema,
    * ensuring that the overall type is not altered.
+   *
+   * Return a new value rather than changing the received one. The received value is the caller's, a union
+   * may hand it to another member afterwards, and what a union made of it is remembered during a parse.
    *
    * @template In - The type of the input value before transformation (defaults to `unknown`).
    * @param {TransformCallback<In, InferType<this>>} cb - The callback function that performs the transformation.
@@ -851,7 +939,9 @@ export class CommonSchema {
    * // Parsing '' will be transformed to null and will pass due to .nullable().
    * parseOrFail(schema, '');
    */
-  public transformBeforeValidation<In>(cb: TransformCallback<In, InferType<this>>): WithInput<this, In> {
+  public transformBeforeValidation<In>(
+    cb: TransformCallback<In, InferType<this>>,
+  ): WithInput<this, FirstInput<this, In>> {
     const next = this.clone();
     const ctx = next[ctxSymbol];
     if (ctx.transformListBefore) {
@@ -861,8 +951,8 @@ export class CommonSchema {
     }
 
     // The callback's parameter type becomes the schema's input type, which is what lets a coercing
-    // schema say that it accepts more than it produces.
-    return next as WithInput<this, In>;
+    // schema say that it accepts more than it produces. Only the first callback's does: see FirstInput.
+    return next as WithInput<this, FirstInput<this, In>>;
   }
 
   /**
@@ -966,6 +1056,26 @@ export function parseOrFail<T extends CommonSchema>(
     // Anything else came from a custom assert, which can throw whatever it likes.
     throw new Error('Something unexpected happened');
   }
+}
+
+/**
+ * Checks a default the way a parse will use it: without the schema's own transforms, which are not run on
+ * a default because it is already the final value. Running them here rejected a good default whose
+ * transform expected the raw input, and let a bad one through when the transform happened to repair it.
+ *
+ * Async validations cannot be awaited while a schema is being built, so they are collected and dropped;
+ * they run on the default when it is used.
+ */
+function checkDefault(schema: CommonSchema, defaultValue: unknown): unknown {
+  const untransformed = schema.clone();
+  delete untransformed[ctxSymbol].transformListBefore;
+  const { meta } = schema[ctxSymbol];
+
+  return innerCheck(
+    untransformed,
+    defaultValue,
+    new ExceptionContext(defaultValue, getTranslationByLocale(), '', undefined, meta, [], []),
+  );
 }
 
 interface ParseOptions {

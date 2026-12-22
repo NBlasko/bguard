@@ -8,7 +8,8 @@ export class ObjectSchema extends CommonSchema {
   constructor(ctx: ValidatorContext, shapeSchema: ObjectShapeSchemaType) {
     super(ctx);
     this.validateObjectEntry(shapeSchema);
-    this[ctxSymbol].object = shapeSchema;
+    // A copy, so adding a key to the object passed in does not change the schema.
+    this[ctxSymbol].object = { ...shapeSchema };
   }
 
   private validateObjectEntry(shapeSchema: ObjectShapeSchemaType) {

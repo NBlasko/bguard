@@ -25,12 +25,18 @@ import { number } from '../number/index';
  * passed through and rejected by type: `Number([])` is `0` and `Number([5])` is `5`, neither of which is
  * a number someone sent.
  *
- * @returns A number schema that accepts `unknown` as its input type.
+ * The declared input type is `unknown`, because anything may be passed. Name a narrower one when you know
+ * what the source gives, such as a form control: `coerceNumber<string | number>()`. That changes
+ * `InferInput` and nothing else; validation treats every value the same either way.
+ *
+ * @template In The declared input type, `unknown` unless given.
+ * @returns A number schema that accepts `In` as its input type.
  * @example
  * parseOrFail(coerceNumber(), '42'); // 42
+ * parseOrFail(coerceNumber<string | number>(), '42'); // 42, and InferInput is string | number
  */
-export const coerceNumber = () =>
-  number().transformBeforeValidation<unknown>((received) => {
+export const coerceNumber = <In = unknown>() =>
+  number().transformBeforeValidation<In>((received: unknown) => {
     if (received === null || typeof received === 'number') return received as number;
     // `Number('')` and `Number('  ')` are 0, so an empty form field used to arrive as a real zero. A
     // string with nothing in it holds no number, and becomes NaN like any other unreadable string.
