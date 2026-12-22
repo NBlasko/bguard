@@ -16,6 +16,15 @@ export interface ToJSONSchemaOptions {
    * @default 'https://json-schema.org/draft/2020-12/schema'
    */
   dialect?: string | null;
+  /**
+   * Adds `'x-bguard-type': 'date'` to every `date()`, which is otherwise indistinguishable from a string
+   * holding a date-time: both are `{ type: 'string', format: 'date-time' }`.
+   *
+   * Off by default, because a strict validator refuses a document with a keyword it does not know, and
+   * `ajv` is strict unless told otherwise.
+   * @default false
+   */
+  vendorKeywords?: boolean;
 }
 
 /** What a bguard primitive is called in JSON Schema. */
@@ -36,6 +45,8 @@ interface Context {
   definitions: Record<string, JSONSchema>;
   /** Lazy type names currently being generated, so a self-reference emits a `$ref` instead of looping. */
   inProgress: Set<string>;
+  /** Whether to emit `x-bguard-type`. */
+  vendorKeywords: boolean;
 }
 
 /**
@@ -167,7 +178,12 @@ function baseOf(schemaData: ValidatorContext, context: Context): JSONSchema {
     return objectSchema;
   }
 
-  if (schemaData.date) return { type: 'string', format: 'date-time' };
+  if (schemaData.date) {
+    const dateSchema: JSONSchema = { type: 'string', format: 'date-time' };
+    if (context.vendorKeywords) dateSchema['x-bguard-type'] = 'date';
+
+    return dateSchema;
+  }
 
   const named = schemaData.type.filter((type) => type !== 'undefined');
   if (!named.length) return {};
@@ -222,7 +238,8 @@ function mergeNull(schema: JSONSchema): JSONSchema {
  *
  * `bigint` and `symbol` have no JSON Schema counterpart and raise a `BuildSchemaError` rather than
  * being quietly emitted as something they are not. A `date()` becomes `{ type: 'string', format:
- * 'date-time' }`, since JSON has no date type.
+ * 'date-time' }`, since JSON has no date type; pass `vendorKeywords: true` to have it marked with
+ * `'x-bguard-type': 'date'` as well.
  *
  * @example
  * const schema = object({ name: string().custom(minLength(2)), age: number().optional() });
@@ -236,7 +253,11 @@ function mergeNull(schema: JSONSchema): JSONSchema {
  * // }
  */
 export function toJSONSchema(schema: CommonSchema, options?: ToJSONSchemaOptions): JSONSchema {
-  const context: Context = { definitions: {}, inProgress: new Set() };
+  const context: Context = {
+    definitions: {},
+    inProgress: new Set(),
+    vendorKeywords: options?.vendorKeywords === true,
+  };
   const generated = generate(schema, context);
 
   const dialect = options?.dialect === undefined ? 'https://json-schema.org/draft/2020-12/schema' : options.dialect;

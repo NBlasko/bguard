@@ -1,5 +1,9 @@
+import Ajv2020 from 'ajv/dist/2020';
+import addFormats from 'ajv-formats';
 import { toJSONSchema, BuildSchemaError, parseOrFail } from '../';
 import { CommonSchema } from '../core';
+import { coerceDate } from '../asserts/coerce/date';
+import { coerceNumber } from '../asserts/coerce/number';
 import { array } from '../asserts/array';
 import { bigint } from '../asserts/bigint';
 import { boolean } from '../asserts/boolean';
@@ -48,6 +52,35 @@ const bare = (schema: CommonSchema) => toJSONSchema(schema, { dialect: null });
  * particular the places where the mapping had to make a decision.
  */
 describe('toJSONSchema', () => {
+  describe('vendorKeywords', () => {
+    const marked = (schema: CommonSchema) => toJSONSchema(schema, { dialect: null, vendorKeywords: true });
+    const dateNode = { type: 'string', format: 'date-time', 'x-bguard-type': 'date' };
+
+    it('tells a date() from a string holding a date-time', () => {
+      expect(marked(date())).toEqual(dateNode);
+      expect(marked(coerceDate<string | Date>())).toEqual(dateNode);
+      expect(marked(string().custom(isValidDateTime()))).toEqual({ type: 'string', format: 'date-time' });
+    });
+
+    it('marks a nullable date and dates nested in other schemas', () => {
+      expect(marked(date().nullable())).toEqual({ ...dateNode, type: ['string', 'null'] });
+      expect(marked(array(date()))).toEqual({ type: 'array', items: dateNode });
+      expect(marked(union([date(), number()]))).toEqual({ anyOf: [dateNode, { type: 'number' }] });
+      expect(marked(object({ due: date() })).properties).toEqual({ due: dateNode });
+      expect(marked(lazy('Due', () => object({ due: date() }))).$defs).toMatchObject({
+        Due: { properties: { due: dateNode } },
+      });
+    });
+
+    it('is off by default, since a strict ajv refuses a keyword it does not know', () => {
+      const compile = (document: object) => () => addFormats(new Ajv2020()).compile(document);
+
+      expect(compile(toJSONSchema(date()))).not.toThrow();
+      expect(compile(toJSONSchema(date(), { vendorKeywords: false }))).not.toThrow();
+      expect(compile(toJSONSchema(date(), { vendorKeywords: true }))).toThrow('x-bguard-type');
+    });
+  });
+
   describe('primitives', () => {
     it.each([
       ['string', string(), 'string'],
@@ -59,6 +92,10 @@ describe('toJSONSchema', () => {
 
     it('maps a date to a formatted string, since JSON has no date type', () => {
       expect(bare(date())).toEqual({ type: 'string', format: 'date-time' });
+    });
+
+    it('describes a coercing number as a number, whatever input type it names', () => {
+      expect(bare(coerceNumber<string | number>().custom(min(1)))).toEqual({ type: 'number', minimum: 1 });
     });
 
     it('lists several types for oneOfTypes', () => {

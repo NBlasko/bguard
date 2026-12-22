@@ -1,5 +1,20 @@
 # bguard
 
+## Unreleased
+
+### Added
+
+**`coerceNumber` and `coerceDate` take the input type as a type argument.** Both declare their input as
+`unknown`, so a form library reading `~standard.types.input` could not tell what the field holds.
+`coerceNumber<string | number>()` and `coerceDate<string | Date>()` say so. Only the declared type
+changes: validation and `toJSONSchema` are as before, and without the argument the input is still
+`unknown`.
+
+**`toJSONSchema(schema, { vendorKeywords: true })` marks every `date()` with `'x-bguard-type': 'date'`.**
+A `date()` and a string with `isValidDateTime()` both become `{ type: 'string', format: 'date-time' }`,
+and a tool reading the document could not tell a Date from text. It is off by default because `ajv` in
+its default strict mode refuses a document with a keyword it does not know.
+
 ## 0.13.0 New string, number and object assertions, a guide to writing your own, and stricter `coerceString`
 
 ### Added

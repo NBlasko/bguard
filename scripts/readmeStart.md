@@ -721,6 +721,30 @@ string `'null'` or the number `0`.
 > deliberately narrower than passing the value through `Boolean`, which would accept every input and
 > read `'false'` as `true`.
 
+#### <a id="h4_coerce_input_type"> Naming the input type </a>
+
+A coercing schema declares its input as `unknown`, since it takes anything. A form library that reads the
+input type then cannot tell what the field holds. `coerceNumber` and `coerceDate` take the input type as a
+type argument, for when you know what the source gives:
+
+```typeScript
+import { coerceNumber } from 'bguard/coerce/number';
+import { coerceDate } from 'bguard/coerce/date';
+import { object } from 'bguard/object';
+import type { InferType, InferInput } from 'bguard/InferType';
+
+const orderSchema = object({
+  size: coerceNumber<string | number>(),
+  delivery: coerceDate<string | Date>(),
+});
+
+type OrderInput = InferInput<typeof orderSchema>; // { size: string | number; delivery: string | Date }
+type Order = InferType<typeof orderSchema>;       // { size: number; delivery: Date }
+```
+
+Only the declared type changes. Validation and `toJSONSchema` are the same with or without it, and
+`'abc'` is still rejected.
+
 ### <a id="h3_infer_input"> InferInput and InferOutput </a>
 
 `InferType` is the type a schema *produces*, which is what `parse` returns. `InferInput` is the type it
@@ -739,8 +763,8 @@ type Input = InferInput<typeof schema>;   // { q: string; page?: unknown }
 ```
 
 A default makes a property optional on the input and present on the output. A coercing schema accepts
-`unknown` and yields its target type. Everywhere else the two coincide, so `InferType` needs no
-thought unless you are generating something from the input side — a form, or a client. `InferOutput` is
+`unknown`, or the [input type you name](#h4_coerce_input_type), and yields its target type. Everywhere
+else the two coincide, so `InferType` needs no thought unless you are generating something from the input side — a form, or a client. `InferOutput` is
 available as a name for symmetry and is the same type as `InferType`.
 
 Both are reported through Standard Schema, so a consumer asks for what the schema takes rather than
@@ -823,6 +847,11 @@ The document is a faithful description of what it can express, not a complete on
 
 `bigint` raises a `BuildSchemaError`, since it is not representable in JSON at all and emitting
 `integer` would be a lie. A `date()` becomes `{ type: 'string', format: 'date-time' }`.
+
+That is also what `string().custom(isValidDateTime())` gives. Pass `vendorKeywords: true` to tell them
+apart: every `date()`, `coerceDate()` included, then carries `'x-bguard-type': 'date'` and a string does
+not. It is off by default because `ajv` in its default strict mode refuses a document with a keyword it
+does not know; `ajv.addKeyword('x-bguard-type')` makes it accept this one.
 
 Pass `dialect: null` to leave out `$schema`, which is what you want when embedding the result in an
 OpenAPI `components.schemas` entry.
