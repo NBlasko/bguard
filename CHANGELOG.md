@@ -63,8 +63,12 @@ number()])` inferred `string | number | null` but rejected `null`; the same went
 property, as the members of an expression or a tree often do, each of them validated everything under it
 again, so the work doubled with every level of nesting: 311 bytes took about four seconds. What a union
 came to is now remembered while the outermost union is being tried. If you validate untrusted input with
-such a schema, update. Two cases are not covered: a transform on the members that deep-copies the value,
-and a `lazy` getter that builds a new schema on every call. Set a low `maxDepth` for those.
+such a schema, update.
+
+The same value has to reach the same schema for this to help. The work still doubles with every level when
+a transform inside the recursion builds a new value for the recursive part — a copy, even a shallow one, a
+reshaped object, a string taken apart — or when a `lazy` getter builds a new schema on every call. Set a low
+`maxDepth` for such schemas if the input is untrusted.
 
 **Generated output:**
 

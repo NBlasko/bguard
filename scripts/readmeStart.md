@@ -541,7 +541,8 @@ generation would descend into the schema again and never finish, which is why it
 
 > **Notice:** Have the getter return the same schema every time, as above, not build a new one. Inside a
 > recursive `union`, a schema built anew on every call is validated anew too, and the work doubles with every
-> level of the input.
+> level of the input. The same happens when a transform inside the recursion builds a new value for the
+> recursive part, even a shallow copy. Set a low `maxDepth` for such a schema if the input is untrusted.
 
 ### <a id="h3_standard_schema"> Standard Schema </a>
 
