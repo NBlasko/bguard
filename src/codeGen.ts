@@ -1,5 +1,6 @@
 import { ctxSymbol } from './helpers/constants';
 import { type CommonSchema, type ValidatorContext } from './core';
+import { _admits } from './helpers/admits';
 import { _quoteStringLiteral } from './helpers/quoteStringLiteral';
 
 /** A property name as TypeScript source: `my-key` is not an identifier, so it has to be quoted. */
@@ -86,7 +87,9 @@ function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDE
   if (schemaData.isOptional) nullish.push('undefined');
 
   const type = (code ? [code, ...nullish] : nullish).join(' | ');
-  const prefix = isProperty ? (schemaData.isOptional ? '?: ' : ': ') : '';
+  // As InferType: a union with an optional member may be left out too, unless its default fills it in.
+  const omittable = _admits(schema, 'isOptional') && schemaData.defaultValue === undefined;
+  const prefix = isProperty ? (omittable ? '?: ' : ': ') : '';
 
   return prefix + type;
 }

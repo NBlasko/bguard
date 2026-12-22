@@ -1,4 +1,4 @@
-import { WithObject } from '../../commonTypes';
+import { WithObject, WithUnion } from '../../commonTypes';
 import { CommonSchema, ObjectShapeSchemaType } from '../../core';
 import { ctxSymbol } from '../../helpers/constants';
 import { ObjectSchema } from './index';
@@ -13,7 +13,22 @@ import { setOwnProperty } from '../../helpers/setOwnProperty';
  * Removing the brand rather than trying to recover the type it wraps, because an intersection cannot
  * be taken apart again. What matters to `InferType` is that the result no longer carries the marker.
  */
-type RequiredShape<T extends ObjectShapeSchemaType> = { [K in keyof T]: Omit<T[K], 'validation_undefined'> };
+// A union is required only when none of its members is optional, so they are tightened as well.
+type RequiredSchema<T> =
+  T extends WithUnion<unknown, infer M extends readonly unknown[]>
+    ? WithUnion<Omit<T, 'validation_undefined' | 'validation_union'>, { [I in keyof M]: RequiredSchema<M[I]> }>
+    : Omit<T, 'validation_undefined'>;
+
+type RequiredShape<T extends ObjectShapeSchemaType> = { [K in keyof T]: RequiredSchema<T[K]> };
+
+function tighten(schema: CommonSchema): CommonSchema {
+  // A copy, so the property schema the source holds keeps whatever it had.
+  const tightened = schema.clone();
+  const schemaData = tightened[ctxSymbol];
+  delete schemaData.isOptional;
+  if (schemaData.union) schemaData.union = schemaData.union.map(tighten);
+  return tightened;
+}
 
 /**
  * @description Creates a new object schema in which every property is required, the counterpart to
@@ -44,10 +59,7 @@ export function required<T extends ObjectShapeSchemaType>(
   const tightened: ObjectShapeSchemaType = {};
 
   for (const [key, valueSchema] of Object.entries(shape)) {
-    // A copy, so the property schema the source holds keeps whatever it had.
-    const tightenedSchema = valueSchema.clone();
-    delete tightenedSchema[ctxSymbol].isOptional;
-    setOwnProperty(tightened, key, tightenedSchema);
+    setOwnProperty(tightened, key, tighten(valueSchema));
   }
 
   return _objectFrom(schema, tightened, true) as unknown as WithObject<ObjectSchema, RequiredShape<T>>;

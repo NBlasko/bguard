@@ -53,11 +53,24 @@ export type InferType<T> =
 
 type Merge<T> = T extends infer U ? { [K in keyof U]: U[K] } : never;
 
+/** Whether a value may be left out: the schema is optional, or is a union with a member that is. */
+type AdmitsUndefined<T> =
+  T extends WithUndefined<unknown>
+    ? true
+    : T extends WithUnion<unknown, infer M extends readonly unknown[]>
+      ? true extends AdmitsUndefined<M[number]>
+        ? true
+        : false
+      : false;
+
+/** In the output, a default has filled the property in, so it is there. */
+type OptionalOnOutput<T> = T extends WithDefault<unknown> ? false : AdmitsUndefined<T>;
+
 type ExtractFromObject<T> =
   T extends WithObject<unknown, infer X>
     ? Merge<
-        { [K in keyof X as X[K] extends WithUndefined<unknown> ? never : K]: InferType<X[K]> } & {
-          [K in keyof X as X[K] extends WithUndefined<unknown> ? K : never]?: InferType<X[K]>;
+        { [K in keyof X as OptionalOnOutput<X[K]> extends true ? never : K]: InferType<X[K]> } & {
+          [K in keyof X as OptionalOnOutput<X[K]> extends true ? K : never]?: InferType<X[K]>;
         }
       >
     : unknown;
@@ -119,7 +132,7 @@ type ResolveInputNullish<T, Y> =
   T extends WithDefault<unknown> ? ResolveNullish<T, Y> | undefined : ResolveNullish<T, Y>;
 
 /** In the input, a property is optional when it may be omitted or when a default will fill it. */
-type OptionalOnInput<T> = T extends WithUndefined<unknown> ? true : T extends WithDefault<unknown> ? true : false;
+type OptionalOnInput<T> = T extends WithDefault<unknown> ? true : AdmitsUndefined<T>;
 
 type ExtractInputFromObject<T> =
   T extends WithObject<unknown, infer X>

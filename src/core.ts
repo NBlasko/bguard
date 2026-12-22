@@ -502,6 +502,9 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
 
     const attemptErrors: ValidationErrorData[] = [];
     for (const memberSchema of schemaData.union) {
+      // Only a member that takes null is given one: the transforms of the others were written for a value.
+      if (receivedValue === null && !_admits(memberSchema, 'isNullable')) continue;
+
       const errorsBefore = attemptErrors.length;
       // Async validations reached inside a member are collected separately and only kept if that member
       // wins. Sharing the outer list would let a rejected member's validations run and report issues.
@@ -857,6 +860,9 @@ export class CommonSchema {
     } catch (e) {
       throw new BuildSchemaError((e as Error).message);
     }
+    // Reached only by a union with an optional member; anything else has rejected it above. It would be
+    // stored as no default at all.
+    if (defaultValue === undefined) throw new BuildSchemaError('Default value cannot be undefined');
 
     const next = this.clone();
     // Copied, so changing the value passed in afterwards — at any depth — does not change the schema.
