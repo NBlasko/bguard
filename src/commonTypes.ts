@@ -63,6 +63,12 @@ export type WithUndefined<T> = T & { validation_undefined: true };
 /** Records the value a schema accepts before transformation, which is what makes coercion typable. */
 export type WithInput<T, In> = T & { validation_input: In };
 
+/**
+ * The input type after one more transform. Transforms run in the order they were added, so the first one
+ * receives the raw value and its input type stands; a later one only sees what the one before returned.
+ */
+export type FirstInput<T, In> = T extends WithInput<unknown, infer First> ? First : In;
+
 /** Records that a schema supplies its own value, so the input may leave it out. */
 export type WithDefault<T> = T & { validation_default: true };
 

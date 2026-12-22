@@ -457,6 +457,26 @@ describe('coerce', () => {
       expect(parseOrFail(schema, '7')).toBe(7);
     });
 
+    it('keeps the input of the first transform, which is the one that receives the raw value', () => {
+      const plain = number()
+        .transformBeforeValidation((received: string) => Number(received))
+        .transformBeforeValidation((received: number) => received + 1)
+        .transformBeforeValidation((received: number) => received * 2);
+      const named = coerceNumber<string | number>().transformBeforeValidation((received: number) => received * 2);
+      const due = coerceDate<string | Date>().transformBeforeValidation((received: Date) => received);
+      const unnamed = coerceNumber().transformBeforeValidation((received: number) => received * 2);
+
+      expectEqualTypes<string, InferInput<typeof plain>>(true);
+      expectEqualTypes<string | number, InferInput<typeof named>>(true);
+      expectEqualTypes<string | Date, InferInput<typeof due>>(true);
+      expectEqualTypes<unknown, InferInput<typeof unnamed>>(true);
+      expectEqualTypes<number, InferType<typeof named>>(true);
+      expect(parseOrFail(plain, '4')).toBe(10);
+      expect(parseOrFail(named, '4')).toBe(8);
+      expect(parseOrFail(due, '2024-01-01')).toEqual(new Date('2024-01-01'));
+      expect(parseOrFail(unnamed, '4')).toBe(8);
+    });
+
     it('carries the input type through nesting', () => {
       const schema = object({ rows: array(object({ n: coerce.number() })) });
 

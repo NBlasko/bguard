@@ -3,6 +3,7 @@ import { _cloneValue } from './helpers/cloneValue';
 import { _timeOf } from './helpers/intrinsics';
 import {
   BaseType,
+  FirstInput,
   MetaContext,
   TransformCallback,
   TranslationErrorMap,
@@ -851,7 +852,9 @@ export class CommonSchema {
    * // Parsing '' will be transformed to null and will pass due to .nullable().
    * parseOrFail(schema, '');
    */
-  public transformBeforeValidation<In>(cb: TransformCallback<In, InferType<this>>): WithInput<this, In> {
+  public transformBeforeValidation<In>(
+    cb: TransformCallback<In, InferType<this>>,
+  ): WithInput<this, FirstInput<this, In>> {
     const next = this.clone();
     const ctx = next[ctxSymbol];
     if (ctx.transformListBefore) {
@@ -861,8 +864,8 @@ export class CommonSchema {
     }
 
     // The callback's parameter type becomes the schema's input type, which is what lets a coercing
-    // schema say that it accepts more than it produces.
-    return next as WithInput<this, In>;
+    // schema say that it accepts more than it produces. Only the first callback's does: see FirstInput.
+    return next as WithInput<this, FirstInput<this, In>>;
   }
 
   /**

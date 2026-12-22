@@ -15,6 +15,13 @@ A `date()` and a string with `isValidDateTime()` both become `{ type: 'string', 
 and a tool reading the document could not tell a Date from text. It is off by default because `ajv` in
 its default strict mode refuses a document with a keyword it does not know.
 
+### Fixed
+
+**`InferInput` of a schema with several `transformBeforeValidation` calls is the first one's input.** The
+first transform receives the raw value, but the type was the intersection of every callback's parameter:
+`never` for a `string` transform followed by a `number` one. `coerceNumber()` followed by a transform
+taking a `number` now reports `unknown` rather than `number`, which is what it accepts.
+
 ## 0.13.0 New string, number and object assertions, a guide to writing your own, and stricter `coerceString`
 
 ### Added
