@@ -25,6 +25,7 @@ import { getTranslationByLocale } from './translationMap';
 import { ctxSymbol } from './helpers/constants';
 import { pickPath } from './helpers/pickPath';
 import { setOwnProperty } from './helpers/setOwnProperty';
+import { UnionMemo } from './helpers/unionMemo';
 import type { BguardStandardIssue, BguardStandardProps, BguardStandardResult } from './standardSchema';
 import type { RefRead } from './refTracking';
 
@@ -96,6 +97,8 @@ export class ExceptionContext {
     /** The depth this parse stops at. Carried on the context because `path.length` is the depth, so
      * the limit belongs next to the thing it is compared against. */
     public readonly maxDepth: number = defaultMaxDepth,
+    /** What the unions at this location and under it came to, while inside a union. See `UnionMemo`. */
+    public readonly unionMemo?: UnionMemo,
   ) {}
 
   /**
@@ -116,6 +119,7 @@ export class ExceptionContext {
       this.pending,
       this.refReads,
       this.maxDepth,
+      this.unionMemo,
     );
   }
 
@@ -151,6 +155,7 @@ export class ExceptionContext {
       this.pending,
       this.refReads,
       this.maxDepth,
+      this.unionMemo?.at(pathSegment),
     );
   }
 
@@ -369,6 +374,64 @@ function runValidations(schemaData: ValidatorContext, receivedValue: unknown, ex
   if (schemaData.asyncValidations?.length) exCtx.enqueueAsync(schemaData.asyncValidations, receivedValue);
 }
 
+/** What trying the members of a union came to. */
+interface MembersOutcome {
+  matched: boolean;
+  value?: unknown;
+  /** The async validations the winning member reached. */
+  pending: PendingValidation[];
+}
+
+/** An outcome with the value it was reached for, as it was before the union's own transforms. */
+export interface UnionOutcome extends MembersOutcome {
+  received: unknown;
+}
+
+/** Tries the members in order; the first that reports nothing wins. */
+function tryMembers(
+  members: CommonSchema[],
+  receivedValue: unknown,
+  exCtx: ExceptionContext,
+  meta?: MetaContext,
+): MembersOutcome {
+  const attemptErrors: ValidationErrorData[] = [];
+  // Started by the outermost union, since nothing is visited twice outside one. See `UnionMemo`.
+  const memo = exCtx.unionMemo ?? (typeof receivedValue === 'object' ? new UnionMemo() : undefined);
+
+  for (const memberSchema of members) {
+    // Only a member that takes null is given one: the transforms of the others were written for a value.
+    if (receivedValue === null && !_admits(memberSchema, 'isNullable')) continue;
+
+    const errorsBefore = attemptErrors.length;
+    // Async validations reached inside a member are collected separately and only kept if that member
+    // wins. Sharing the outer list would let a rejected member's validations run and report issues.
+    const pending: PendingValidation[] = [];
+    // Each member is tried against a context that collects instead of throwing, so a member that
+    // does not match is not fatal. Only a member that produces nothing wins.
+    const attemptCtx = new ExceptionContext(
+      exCtx.initialReceived,
+      exCtx.t,
+      exCtx.pathToError,
+      attemptErrors,
+      meta,
+      // Carried over, so an async validation inside the winning member keeps the right location.
+      exCtx.path,
+      exCtx.pending && pending,
+      // NOT held back like the errors and the pending validations are. A read is a fact about what
+      // ran, and a member that loses still read what it read — so recording it keeps the graph on
+      // the safe side, where a dependency is known rather than missed. See `refTracking.ts`.
+      exCtx.refReads,
+      exCtx.maxDepth,
+      memo,
+    );
+
+    const value = innerCheck(memberSchema, receivedValue, attemptCtx);
+    if (attemptErrors.length === errorsBefore) return { matched: true, value, pending };
+  }
+
+  return { matched: false, pending: [] };
+}
+
 function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: ExceptionContext): unknown {
   const schemaData = schema[ctxSymbol];
   const untransformed = receivedValue;
@@ -501,50 +564,25 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
     // over `unknown` and run before any member is tried. Not for null, which no assertion is given.
     if (receivedValue !== null) runValidations(schemaData, receivedValue, exCtx);
 
-    const attemptErrors: ValidationErrorData[] = [];
-    for (const memberSchema of schemaData.union) {
-      // Only a member that takes null is given one: the transforms of the others were written for a value.
-      if (receivedValue === null && !_admits(memberSchema, 'isNullable')) continue;
-
-      const errorsBefore = attemptErrors.length;
-      // Async validations reached inside a member are collected separately and only kept if that member
-      // wins. Sharing the outer list would let a rejected member's validations run and report issues.
-      const attemptPending: PendingValidation[] = [];
-      // Each member is tried against a context that collects instead of throwing, so a member that
-      // does not match is not fatal. Only a member that produces nothing wins.
-      const attemptCtx = new ExceptionContext(
-        exCtx.initialReceived,
-        exCtx.t,
-        exCtx.pathToError,
-        attemptErrors,
-        schemaData.meta,
-        // Carried over, so an async validation inside the winning member keeps the right location.
-        exCtx.path,
-        exCtx.pending && attemptPending,
-        // NOT held back like the errors and the pending validations are. A read is a fact about what
-        // ran, and a member that loses still read what it read — so recording it keeps the graph on
-        // the safe side, where a dependency is known rather than missed. See `refTracking.ts`.
-        exCtx.refReads,
-        exCtx.maxDepth,
-      );
-
-      const parsedMember = innerCheck(memberSchema, receivedValue, attemptCtx);
-      if (attemptErrors.length === errorsBefore) {
-        // A member's transform may turn a value into undefined, which the union's default replaces as it
-        // does one that came in. Asked only of a value, so the default itself cannot bring this back.
-        if (parsedMember === undefined && untransformed !== undefined && schemaData.defaultValue !== undefined)
-          return innerCheck(schema, undefined, exCtx);
-
-        for (const entry of attemptPending) {
-          exCtx.pending?.push({ ...entry, ctx: entry.ctx.withErrors(exCtx.errors) });
-        }
-
-        return parsedMember;
-      }
+    let outcome = exCtx.unionMemo?.recall(schema, untransformed);
+    if (!outcome) {
+      outcome = { received: untransformed, ...tryMembers(schemaData.union, receivedValue, exCtx, schemaData.meta) };
+      if (typeof receivedValue === 'object') exCtx.unionMemo?.remember(schema, outcome);
     }
 
-    exCtx.addIssue('One of the union members', receivedValue, 'c:union');
-    return receivedValue;
+    if (!outcome.matched) {
+      exCtx.addIssue('One of the union members', receivedValue, 'c:union');
+      return receivedValue;
+    }
+
+    // A member's transform may turn a value into undefined, which the union's default replaces as it does
+    // one that came in. Asked only of a value, so the default itself cannot bring this back.
+    if (outcome.value === undefined && untransformed !== undefined && schemaData.defaultValue !== undefined)
+      return innerCheck(schema, undefined, exCtx);
+
+    for (const entry of outcome.pending) exCtx.pending?.push({ ...entry, ctx: entry.ctx.withErrors(exCtx.errors) });
+
+    return outcome.value;
   }
 
   if (schemaData.record) {
@@ -881,6 +919,9 @@ export class CommonSchema {
    * Applies a transformation to the input value before any validation occurs.
    * The transformation should return a value of the same type as the inferred type of the schema,
    * ensuring that the overall type is not altered.
+   *
+   * Return a new value rather than changing the received one. The received value is the caller's, a union
+   * may hand it to another member afterwards, and what a union made of it is remembered during a parse.
    *
    * @template In - The type of the input value before transformation (defaults to `unknown`).
    * @param {TransformCallback<In, InferType<this>>} cb - The callback function that performs the transformation.

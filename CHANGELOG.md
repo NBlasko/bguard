@@ -15,6 +15,16 @@ A `date()` and a string with `isValidDateTime()` both become `{ type: 'string', 
 and a tool reading the document could not tell a Date from text. It is off by default because `ajv` in
 its default strict mode refuses a document with a keyword it does not know.
 
+### Changed
+
+**A `transformBeforeValidation` callback must return a new value, not change the one it received.** Inside
+a `union`, a value changed in place may be judged by its old contents. It was already unreliable: the
+change stayed in the caller's input, and reached the next member, even when the member that made it lost.
+Write `(o) => ({ ...o, n: Number(o.n) })` rather than `(o) => { o.n = Number(o.n); return o; }`.
+
+**A custom assertion under a `union` may run fewer times**, since a repeated check of the same value is
+answered from memory.
+
 ### Fixed
 
 **`InferInput` of a schema with several `transformBeforeValidation` calls is the first one's input.** The
@@ -48,6 +58,13 @@ assertions run on it when it is used.
 **A `union` takes `null` or `undefined` when one of its members does.** `union([string().nullable(),
 number()])` inferred `string | number | null` but rejected `null`; the same went for `optional()` and
 `undefined`. An object property holding a union with an optional member may now be left out.
+
+**A recursive `union` no longer takes exponential time.** When several members hold the same recursive
+property, as the members of an expression or a tree often do, each of them validated everything under it
+again, so the work doubled with every level of nesting: 311 bytes took about four seconds. What a union
+came to is now remembered while the outermost union is being tried. If you validate untrusted input with
+such a schema, update. Two cases are not covered: a transform on the members that deep-copies the value,
+and a `lazy` getter that builds a new schema on every call. Set a low `maxDepth` for those.
 
 **Generated output:**
 

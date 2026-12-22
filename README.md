@@ -505,6 +505,8 @@ This method is particularly useful for normalizing or preparing data before vali
 
 > **Notice:** Like default, `transformBeforeValidation` should be placed at the end of the chain. This ensures that the transformation is correctly applied after all other type checks are resolved, preserving the expected type.
 
+> **Notice:** Return a new value; do not change the received one. It is the caller's, and inside a `union` a value changed in place may be judged by its old contents. Write `(o) => ({ ...o, n: Number(o.n) })`, not `(o) => { o.n = Number(o.n); return o; }`.
+
 _Example_:
 
 ```typescript
@@ -646,6 +648,10 @@ generation would descend into the schema again and never finish, which is why it
 
 > **Notice:** Recursive *schemas* are supported; cyclic *values* are not. Validation follows the data,
 > so a value containing a cycle recurses until the call stack is exhausted.
+
+> **Notice:** Have the getter return the same schema every time, as above, not build a new one. Inside a
+> recursive `union`, a schema built anew on every call is validated anew too, and the work doubles with every
+> level of the input.
 
 ### <a id="h3_standard_schema"> Standard Schema </a>
 
