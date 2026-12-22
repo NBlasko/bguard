@@ -26,7 +26,7 @@ function generateBaseType(schemaData: ValidatorContext) {
 
 const INDENT_DEFAULT = `  `;
 
-function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDENT_DEFAULT): string {
+function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDENT_DEFAULT, filledIn = false): string {
   const schemaData = schema[ctxSymbol];
   // The property prefix is kept out of `code`, which holds only the type. Mixing them meant the
   // emptiness check below could not tell a missing type from a bare `?: `.
@@ -44,7 +44,9 @@ function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDE
   }
 
   if (schemaData.union) {
-    const members = schemaData.union.map((memberSchema) => innerGenerator(memberSchema, false, indent));
+    // A default replaces undefined, so a union that has one never yields the undefined of a member.
+    const filled = filledIn || schemaData.defaultValue !== undefined;
+    const members = schemaData.union.map((memberSchema) => innerGenerator(memberSchema, false, indent, filled));
     code = code + members.join(' | ');
   }
 
@@ -84,7 +86,7 @@ function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDE
   // nothing but 'undefined' — does not come out as a leading `| undefined`, which does not parse.
   const nullish: string[] = [];
   if (schemaData.isNullable) nullish.push('null');
-  if (schemaData.isOptional) nullish.push('undefined');
+  if (schemaData.isOptional && !filledIn) nullish.push('undefined');
 
   // `never` when nothing is left: `required()` takes the undefined out of `oneOfTypes(['undefined'])`, and
   // printing nothing gave `a: ;`.

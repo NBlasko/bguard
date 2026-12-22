@@ -252,6 +252,20 @@ describe('union', () => {
       expect(input).toEqual({});
     });
 
+    it('does not claim to take undefined because of a member default', () => {
+      const inner = union([string().optional(), number()]).default(3);
+      const outer = union([inner, number()]);
+      const plain = union([number().default(3), string()]);
+
+      expectEqualTypes<string | number, InferType<typeof outer>>(true);
+      expectEqualTypes<string | number, InferInput<typeof outer>>(true);
+      expectEqualTypes<string | number, InferInput<typeof plain>>(true);
+      expectEqualTypes<string | number | undefined, InferInput<typeof inner>>(true);
+      expect(codeGen(outer)).toBe('string | number | number;');
+      expect(parse(outer, undefined)[0]![0]!.code).toBe('c:optional');
+      expect(parse(plain, undefined)[0]![0]!.code).toBe('c:optional');
+    });
+
     it('generates never for a member that required() leaves accepting nothing', () => {
       const nothing = oneOfTypes(['undefined']);
 
@@ -264,7 +278,8 @@ describe('union', () => {
       const schema = object({ a: optional.default(5) });
 
       expect(parse(schema, {})).toEqual([null, { a: 5 }]);
-      expect(codeGen(schema)).toBe('{\n  a: number | string | undefined;\n};');
+      expect(codeGen(schema)).toBe('{\n  a: number | string;\n};');
+      expectEqualTypes<{ a: number | string }, InferType<typeof schema>>(true);
       const input: InferInput<typeof schema> = {};
       const output: InferType<typeof schema> = parseOrFail(schema, input);
       expect('a' in output).toBe(true);
