@@ -30,7 +30,7 @@ export function oneOfTypes<T extends BaseType[]>(valueTypes: T): OneOfTypesSchem
   if (!valueTypes.length) throw new BuildSchemaError('Missing value types in oneOfTypes method');
 
   return new CommonSchema({
-    type: valueTypes,
+    type: [...valueTypes],
     requiredValidations: [],
     // Without this the inferred type said `| undefined` while validation rejected it as missing.
     isOptional: valueTypes.includes('undefined') || undefined,

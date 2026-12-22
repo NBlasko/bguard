@@ -1,6 +1,6 @@
 # bguard
 
-## Unreleased
+## 0.14.0 Input types for `coerceNumber` and `coerceDate`, and marked dates in JSON Schema
 
 ### Added
 
@@ -21,6 +21,44 @@ its default strict mode refuses a document with a keyword it does not know.
 first transform receives the raw value, but the type was the intersection of every callback's parameter:
 `never` for a `string` transform followed by a `number` one. `coerceNumber()` followed by a transform
 taking a `number` now reports `unknown` rather than `number`, which is what it accepts.
+
+**`treeifyErrors` could write to `Object.prototype`, and `flattenErrors` could throw.** Under a `record`
+the path of an error holds keys from the payload. `{"__proto__": {"x": …}}` made `treeifyErrors` set
+`Object.prototype.properties`, and a key such as `constructor` made both functions throw a `TypeError`.
+Such keys are now ordinary entries. If you call either function on errors from untrusted input validated
+by a `record`, update.
+
+**One wrong type no longer hides every other error.** With `getAllErrors`, `parseAsync` and Standard
+Schema, a schema's assertions still ran on a value of the wrong type. `string().custom(contains('x'))`
+given a number threw inside `contains`, and all collected errors were replaced by a single
+"Something unexpected happened". A value of the wrong type is now reported once and its assertions are
+skipped, as was already so for objects and arrays.
+
+**Assertions that were silently skipped now run.** This can reject values that used to pass:
+
+- `custom` and `customAsync` on a `lazy` schema. They run once the schema behind it has passed.
+- `customAsync` on an object schema passed through `extend`, `partial`, `required` or `intersection`,
+  which kept only the synchronous assertions.
+
+**`default()` checks the value the way it is used**, without the schema's own transforms. A valid default
+was rejected when the transform expected the raw input, and an invalid one was accepted when the
+transform happened to repair it. A schema with `customAsync` can now have a default; the async
+assertions run on it when it is used.
+
+**Generated output:**
+
+- `codeGen` quotes property names that are not identifiers. `object({ 'my-key': … })` produced
+  TypeScript that does not parse.
+- `toJSONSchema` gives string literals back exactly. A line break or tab in `equalTo` or `oneOfValues`
+  came out as a backslash and a letter, so the document rejected the value bguard accepts.
+- `toJSONSchema` leaves out a `regExp` that does not compile in Unicode mode, such as `/\d\-\d/`. It made
+  `ajv` refuse the whole document.
+- `toJSONSchema` names the key of a `record` whose key is a single `equalTo` literal.
+
+**Smaller fixes:** `object` and `oneOfTypes` copy what they are given, so changing it afterwards does not
+change the schema; a property named `__proto__` survives `pick`, `omit`, `partial`, `required` and
+`intersection`; a message showing `{{r}}` no longer fails on a symbol or an object that cannot be
+converted to text.
 
 ## 0.13.0 New string, number and object assertions, a guide to writing your own, and stricter `coerceString`
 

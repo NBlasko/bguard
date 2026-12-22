@@ -1,4 +1,15 @@
 import type { ValidationErrorData } from './commonTypes';
+import { setOwnProperty } from './helpers/setOwnProperty';
+
+/**
+ * The entry under a key, created when there is none. The keys are the path of an error, and under a
+ * `record` they come from the payload: a plain lookup of `__proto__` found `Object.prototype` and wrote to
+ * it, and one of `constructor` found a function and threw.
+ */
+function ownEntry<T>(target: Record<string, T>, key: string, create: () => T): T {
+  if (!Object.prototype.hasOwnProperty.call(target, key)) setOwnProperty(target, key, create());
+  return target[key] as T;
+}
 
 export interface FlatErrors {
   /** Messages for failures at the root, which belong to no single field. */
@@ -31,7 +42,7 @@ export function flattenErrors(errors: readonly ValidationErrorData[]): FlatError
     }
 
     const key = String(field);
-    (flat.fieldErrors[key] ??= []).push(error.message);
+    ownEntry(flat.fieldErrors, key, () => []).push(error.message);
   }
 
   return flat;
@@ -62,8 +73,7 @@ export function treeifyErrors(errors: readonly ValidationErrorData[]): ErrorTree
 
     for (const segment of error.path) {
       node.properties ??= {};
-      node.properties[String(segment)] ??= { errors: [] };
-      node = node.properties[String(segment)] as ErrorTree;
+      node = ownEntry<ErrorTree>(node.properties, String(segment), () => ({ errors: [] }));
     }
 
     node.errors.push(error.message);

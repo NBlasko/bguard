@@ -3,6 +3,7 @@ import { CommonSchema, ObjectShapeSchemaType } from '../../core';
 import { ctxSymbol } from '../../helpers/constants';
 import { ObjectSchema } from './index';
 import { _objectFrom, _shapeOf } from './pick';
+import { setOwnProperty } from '../../helpers/setOwnProperty';
 
 /**
  * Named rather than written inline in both the signature and the cast: the two spellings of the same
@@ -46,7 +47,7 @@ export function required<T extends ObjectShapeSchemaType>(
     // A copy, so the property schema the source holds keeps whatever it had.
     const tightenedSchema = valueSchema.clone();
     delete tightenedSchema[ctxSymbol].isOptional;
-    tightened[key] = tightenedSchema;
+    setOwnProperty(tightened, key, tightenedSchema);
   }
 
   return _objectFrom(schema, tightened, true) as unknown as WithObject<ObjectSchema, RequiredShape<T>>;

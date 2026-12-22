@@ -3,6 +3,7 @@ import { CommonSchema, type ValidatorContext } from './core';
 import { _cloneValue } from './helpers/cloneValue';
 import { BuildSchemaError } from './exceptions';
 import { ctxSymbol } from './helpers/constants';
+import { _unquoteStringLiteral } from './helpers/quoteStringLiteral';
 import { setOwnProperty } from './helpers/setOwnProperty';
 
 export interface JSONSchema {
@@ -98,9 +99,7 @@ function literalOf(schemaData: ValidatorContext): JSONSchema | undefined {
   // equalTo stores one value, oneOfValues an array. String literals arrive already quoted for codeGen,
   // so the quotes have to come back off for JSON.
   const unquote = (value: unknown) =>
-    typeof value === 'string' && value.startsWith("'") && value.endsWith("'")
-      ? value.slice(1, -1).replace(/\\'/g, "'").replace(/\\\\/g, '\\')
-      : value;
+    typeof value === 'string' && value.startsWith("'") && value.endsWith("'") ? _unquoteStringLiteral(value) : value;
 
   if (Array.isArray(schemaData.strictTypeValue)) return { enum: schemaData.strictTypeValue.map(unquote) };
 
@@ -145,10 +144,12 @@ function baseOf(schemaData: ValidatorContext, context: Context): JSONSchema {
     // A restricted key set becomes named properties. There is no `required`, because validation checks
     // the keys that are present rather than demanding the whole set — the same reason InferType says
     // Partial.
-    if (keyLiteral?.enum)
+    if (keyLiteral)
       return {
         type: 'object',
-        properties: Object.fromEntries((keyLiteral.enum as unknown[]).map((key) => [String(key), valueSchema])),
+        properties: Object.fromEntries(
+          ((keyLiteral.enum ?? [keyLiteral.const]) as unknown[]).map((key) => [String(key), valueSchema]),
+        ),
         additionalProperties: false,
       };
 

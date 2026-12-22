@@ -1,5 +1,10 @@
 import { ctxSymbol } from './helpers/constants';
 import { type CommonSchema, type ValidatorContext } from './core';
+import { _quoteStringLiteral } from './helpers/quoteStringLiteral';
+
+/** A property name as TypeScript source: `my-key` is not an identifier, so it has to be quoted. */
+const identifier = /^[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*$/u;
+const propertyName = (key: string) => (identifier.test(key) ? key : _quoteStringLiteral(key));
 
 function generateBaseType(schemaData: ValidatorContext) {
   if (schemaData.date) return 'Date';
@@ -62,7 +67,12 @@ function innerGenerator(schema: CommonSchema, isProperty: boolean, indent = INDE
   if (schemaData.object) {
     code = code + '{\n';
     for (const [keyOfSchema, valueOfSchema] of Object.entries(schemaData.object)) {
-      code = code + indent + keyOfSchema + innerGenerator(valueOfSchema, true, indent + INDENT_DEFAULT) + ';\n';
+      code =
+        code +
+        indent +
+        propertyName(keyOfSchema) +
+        innerGenerator(valueOfSchema, true, indent + INDENT_DEFAULT) +
+        ';\n';
     }
     code = code + indent.slice(0, -INDENT_DEFAULT.length) + '}';
   }

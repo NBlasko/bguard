@@ -3,6 +3,7 @@ import { CommonSchema, ObjectShapeSchemaType } from '../../core';
 import { BuildSchemaError } from '../../exceptions';
 import { ObjectSchema } from './index';
 import { _objectFrom, _shapeOf } from './pick';
+import { setOwnProperty } from '../../helpers/setOwnProperty';
 
 /**
  * @description Creates a new object schema without the named properties.
@@ -39,7 +40,7 @@ export function omit<T extends ObjectShapeSchemaType, K extends keyof T & string
 
   const kept: ObjectShapeSchemaType = {};
   for (const [key, valueSchema] of Object.entries(shape)) {
-    if (!dropped.has(key)) kept[key] = valueSchema;
+    if (!dropped.has(key)) setOwnProperty(kept, key, valueSchema);
   }
 
   return _objectFrom(schema, kept, false) as unknown as WithObject<ObjectSchema, Omit<T, K>>;

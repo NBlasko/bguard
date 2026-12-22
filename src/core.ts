@@ -37,8 +37,20 @@ function replacePlaceholders(template: string, replacements: Record<string, unkn
   return template.replace(replacePlaceholdersRegex, (_, key: string) =>
     // An own-property check: `in` also found `constructor` and `toString` on the prototype, so a message
     // containing `{{constructor}}` had the source of the Object function spliced into it.
-    Object.prototype.hasOwnProperty.call(replacements, key) ? `${replacements[key] as string}` : `{{${key}}}`,
+    Object.prototype.hasOwnProperty.call(replacements, key) ? textOf(replacements[key]) : `{{${key}}}`,
   );
+}
+
+/**
+ * A value as message text, whatever it is. Converting `{"toString": 1, "valueOf": 1}` or an object with
+ * no prototype throws, so a payload could turn a validation error into 'Something unexpected happened'.
+ */
+function textOf(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
 }
 
 /**
@@ -406,16 +418,25 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
   }
 
   if (schemaData.date) {
-    if (!isValidDateInner(receivedValue)) exCtx.addIssue('Date', receivedValue, 'c:date');
+    if (!isValidDateInner(receivedValue)) {
+      exCtx.addIssue('Date', receivedValue, 'c:date');
+      return receivedValue;
+    }
   }
 
   const typeOfVal = typeof receivedValue;
 
   if (schemaData.type.length) {
-    if (!schemaData.type.includes(typeOfVal)) exCtx.addIssue(schemaData.type, typeOfVal, 'c:invalidType');
+    if (!schemaData.type.includes(typeOfVal)) {
+      exCtx.addIssue(schemaData.type, typeOfVal, 'c:invalidType');
+      // Reported and then abandoned, as for a container of the wrong type. The assertions are written for
+      // the declared type: `contains` called `includes` on a number, threw, and every issue collected so
+      // far was replaced by a single 'Something unexpected happened'.
+      return receivedValue;
+    }
     // NaN is a number by typeof, and every comparison against it is false, so it slipped past
     // min, max, positive and negative alike.
-    else if (typeOfVal === 'number' && Number.isNaN(receivedValue)) exCtx.addIssue('number', receivedValue, 'c:nan');
+    if (typeOfVal === 'number' && Number.isNaN(receivedValue)) exCtx.addIssue('number', receivedValue, 'c:nan');
     // ±Infinity is rejected too. JSON cannot carry it, so it never arrives in a payload honestly, and a
     // value that passes `number()` is expected to be usable in arithmetic. `oneOfTypes(['number'])` and
     // `coerceNumber()` (for `'Infinity'`) share this check.
@@ -431,7 +452,16 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
     if (!(schemaData.lazy.resolved instanceof CommonSchema))
       throw new BuildSchemaError('Invalid schema returned from lazy method');
 
-    return innerCheck(schemaData.lazy.resolved, receivedValue, exCtx);
+    const errorsBefore = exCtx.errors?.length;
+    const parsedLazy = innerCheck(schemaData.lazy.resolved, receivedValue, exCtx);
+
+    // The lazy schema's own assertions, which used to be skipped without a word. They run after the
+    // schema behind it, and only if that one passed: until then the value is not known to be of the type
+    // they are written for.
+    if (parsedLazy !== undefined && parsedLazy !== null && exCtx.errors?.length === errorsBefore)
+      runValidations(schemaData, parsedLazy, exCtx);
+
+    return parsedLazy;
   }
 
   if (schemaData.tuple) {
@@ -820,7 +850,7 @@ export class CommonSchema {
     }
 
     try {
-      parseOrFail(this, defaultValue);
+      checkDefault(this, defaultValue);
     } catch (e) {
       throw new BuildSchemaError((e as Error).message);
     }
@@ -969,6 +999,26 @@ export function parseOrFail<T extends CommonSchema>(
     // Anything else came from a custom assert, which can throw whatever it likes.
     throw new Error('Something unexpected happened');
   }
+}
+
+/**
+ * Checks a default the way a parse will use it: without the schema's own transforms, which are not run on
+ * a default because it is already the final value. Running them here rejected a good default whose
+ * transform expected the raw input, and let a bad one through when the transform happened to repair it.
+ *
+ * Async validations cannot be awaited while a schema is being built, so they are collected and dropped;
+ * they run on the default when it is used.
+ */
+function checkDefault(schema: CommonSchema, defaultValue: unknown): void {
+  const untransformed = schema.clone();
+  delete untransformed[ctxSymbol].transformListBefore;
+  const { meta } = schema[ctxSymbol];
+
+  innerCheck(
+    untransformed,
+    defaultValue,
+    new ExceptionContext(defaultValue, getTranslationByLocale(), '', undefined, meta, [], []),
+  );
 }
 
 interface ParseOptions {

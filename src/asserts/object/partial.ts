@@ -2,6 +2,7 @@ import { WithObject, WithUndefined } from '../../commonTypes';
 import { CommonSchema, ObjectShapeSchemaType } from '../../core';
 import { ObjectSchema } from './index';
 import { _objectFrom, _shapeOf } from './pick';
+import { setOwnProperty } from '../../helpers/setOwnProperty';
 
 /**
  * Named rather than written inline in both the signature and the cast: the two spellings of the same
@@ -37,7 +38,7 @@ export function partial<T extends ObjectShapeSchemaType>(
   const relaxed: ObjectShapeSchemaType = {};
 
   for (const [key, valueSchema] of Object.entries(shape)) {
-    relaxed[key] = valueSchema.optional() as CommonSchema;
+    setOwnProperty(relaxed, key, valueSchema.optional() as CommonSchema);
   }
 
   return _objectFrom(schema, relaxed, true) as unknown as WithObject<ObjectSchema, PartialShape<T>>;

@@ -10,6 +10,17 @@ const regExpErrorKey = 's:regExp';
 // and a `pattern` cannot carry flags, so emitting the source alone would describe a different rule.
 const portableFlags = /^[gdu]*$/;
 
+// JSON Schema validators compile a `pattern` in Unicode mode, which refuses some escapes JavaScript
+// otherwise allows: one `\-` outside a character class made `ajv` reject the whole document.
+function compilesInUnicodeMode(source: string): boolean {
+  try {
+    new RegExp(source, 'u');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * @description Asserts that a string value matches a specified regular expression pattern.
  * @param {RegExp} expected The regular expression pattern that the string value should match. A `g` or
@@ -34,7 +45,9 @@ export const regExp = (expected: RegExp): RequiredValidation<string> => {
   };
   // Left out of the generated document when the flags would be lost, so it accepts more rather than
   // something else: `/abc/i` used to become `pattern: "abc"` and reject `ABC`, which bguard accepts.
-  return portableFlags.test(expected.flags) ? _constrain({ pattern: expected.source }, validation) : validation;
+  return portableFlags.test(expected.flags) && compilesInUnicodeMode(expected.source)
+    ? _constrain({ pattern: expected.source }, validation)
+    : validation;
 };
 
 regExp.key = regExpErrorKey;
