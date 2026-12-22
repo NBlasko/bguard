@@ -371,6 +371,7 @@ function runValidations(schemaData: ValidatorContext, receivedValue: unknown, ex
 
 function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: ExceptionContext): unknown {
   const schemaData = schema[ctxSymbol];
+  const untransformed = receivedValue;
 
   // Nothing to transform when the value is absent. Running the list anyway turned `undefined` into
   // whatever the callback made of it, so an optional string with a `val + ''` transform parsed to
@@ -529,6 +530,11 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
 
       const parsedMember = innerCheck(memberSchema, receivedValue, attemptCtx);
       if (attemptErrors.length === errorsBefore) {
+        // A member's transform may turn a value into undefined, which the union's default replaces as it
+        // does one that came in. Asked only of a value, so the default itself cannot bring this back.
+        if (parsedMember === undefined && untransformed !== undefined && schemaData.defaultValue !== undefined)
+          return innerCheck(schema, undefined, exCtx);
+
         for (const entry of attemptPending) {
           exCtx.pending?.push({ ...entry, ctx: entry.ctx.withErrors(exCtx.errors) });
         }
@@ -855,14 +861,15 @@ export class CommonSchema {
       throw new BuildSchemaError(`Cannot call method 'default' after method 'optional'`);
     }
 
+    let checked: unknown;
     try {
-      checkDefault(this, defaultValue);
+      checked = checkDefault(this, defaultValue);
     } catch (e) {
       throw new BuildSchemaError((e as Error).message);
     }
-    // Reached only by a union with an optional member; anything else has rejected it above. It would be
-    // stored as no default at all.
-    if (defaultValue === undefined) throw new BuildSchemaError('Default value cannot be undefined');
+    // Reached only by a union with an optional member; anything else has rejected undefined above. A default
+    // that is undefined, or that a member turns into it, would supply nothing.
+    if (checked === undefined) throw new BuildSchemaError('Default value cannot be undefined');
 
     const next = this.clone();
     // Copied, so changing the value passed in afterwards — at any depth — does not change the schema.
@@ -1018,12 +1025,12 @@ export function parseOrFail<T extends CommonSchema>(
  * Async validations cannot be awaited while a schema is being built, so they are collected and dropped;
  * they run on the default when it is used.
  */
-function checkDefault(schema: CommonSchema, defaultValue: unknown): void {
+function checkDefault(schema: CommonSchema, defaultValue: unknown): unknown {
   const untransformed = schema.clone();
   delete untransformed[ctxSymbol].transformListBefore;
   const { meta } = schema[ctxSymbol];
 
-  innerCheck(
+  return innerCheck(
     untransformed,
     defaultValue,
     new ExceptionContext(defaultValue, getTranslationByLocale(), '', undefined, meta, [], []),

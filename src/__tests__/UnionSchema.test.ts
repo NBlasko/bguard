@@ -266,6 +266,18 @@ describe('union', () => {
       expect(parse(plain, undefined)[0]![0]!.code).toBe('c:optional');
     });
 
+    it('replaces an undefined that a member transform produced with the default', () => {
+      const blank = string()
+        .optional()
+        .transformBeforeValidation((received: string) => (received === '' ? undefined : received) as string);
+      const members = union([blank, number()]);
+
+      expect(parse(members, '')).toEqual([null, undefined]);
+      expect(parse(members.default(5), '')).toEqual([null, 5]);
+      expect(parse(members.default(5), 'a')).toEqual([null, 'a']);
+      expect(() => members.default('')).toThrow(BuildSchemaError);
+    });
+
     it('generates never for a member that required() leaves accepting nothing', () => {
       const nothing = oneOfTypes(['undefined']);
 
