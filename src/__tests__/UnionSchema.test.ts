@@ -1,5 +1,6 @@
+import Ajv2020 from 'ajv/dist/2020';
 import { expectEqualTypes, hasErrors } from '../../jest/setup';
-import { parse, parseOrFail, codeGen, BuildSchemaError, setLocale } from '../';
+import { parse, parseOrFail, codeGen, BuildSchemaError, setLocale, toJSONSchema } from '../';
 import { InferType } from '../InferType';
 import { CommonSchema, ExceptionContext, RequiredValidation } from '../core';
 import { array } from '../asserts/array';
@@ -163,6 +164,52 @@ describe('union', () => {
 
       expect(hasErrors(parse(base, null))).toBe(true);
       expect(parseOrFail(nullable, null)).toBeNull();
+    });
+  });
+
+  describe('a member that is nullable or optional', () => {
+    const nullable = union([number(), string().nullable()]);
+    const optional = union([number(), string().optional()]);
+
+    it('lets the union take what its type says it takes', () => {
+      expectEqualTypes<string | number | null, InferType<typeof nullable>>(true);
+      expectEqualTypes<string | number | undefined, InferType<typeof optional>>(true);
+      expect(parse(nullable, null)).toEqual([null, null]);
+      expect(parse(optional, undefined)).toEqual([null, undefined]);
+      expect(parse(union([number(), nullable]), null)).toEqual([null, null]);
+      expect(parse(union([number(), optional]), undefined)).toEqual([null, undefined]);
+    });
+
+    it('does not let the other one through', () => {
+      expect(parse(nullable, undefined)[0]![0]!.code).toBe('c:optional');
+      expect(parse(optional, null)[0]![0]!.code).toBe('c:nullable');
+    });
+
+    it('makes a property that may be missing, in validation and in JSON Schema', () => {
+      const schema = object({ a: optional, b: nullable });
+      const document = toJSONSchema(schema, { dialect: null });
+
+      expect(parse(schema, { b: null })).toEqual([null, { b: null }]);
+      expect(parse(schema, { a: 1 })[0]![0]!.code).toBe('c:requiredProperty');
+      expect(document.required).toEqual(['b']);
+      expect(new Ajv2020().compile(document)({ b: null })).toBe(true);
+    });
+
+    it('applies the transform of the member that takes null, and no assertion of the union', () => {
+      const seen = jest.fn();
+      const schema = union([
+        number(),
+        string()
+          .nullable()
+          .transformBeforeValidation((received: string | null) => received ?? 'none'),
+      ]).custom(seen);
+
+      expect(parse(schema, null)).toEqual([null, 'none']);
+      expect(seen).not.toHaveBeenCalled();
+    });
+
+    it('still lets the union have its own default', () => {
+      expect(parse(optional.default(5), undefined)).toEqual([null, 5]);
     });
   });
 

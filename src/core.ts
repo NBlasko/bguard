@@ -1,3 +1,4 @@
+import { _admits } from './helpers/admits';
 import { isValidDateInner } from './helpers/isValidDateInner';
 import { _cloneValue } from './helpers/cloneValue';
 import { _timeOf } from './helpers/intrinsics';
@@ -382,7 +383,7 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
 
   if (receivedValue === undefined) {
     if (schemaData.defaultValue === undefined) {
-      if (!schemaData.isOptional) exCtx.addIssue('Required', receivedValue, 'c:optional');
+      if (!_admits(schema, 'isOptional')) exCtx.addIssue('Required', receivedValue, 'c:optional');
       return receivedValue;
     }
 
@@ -412,7 +413,9 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
     return receivedValue;
   }
 
-  if (receivedValue === null) {
+  // A null that only a member of a union takes goes on to the members, so the one that takes it also
+  // applies its transforms, as it would on its own.
+  if (receivedValue === null && (schemaData.isNullable || !_admits(schema, 'isNullable'))) {
     if (!schemaData.isNullable) exCtx.addIssue('Not null', receivedValue, 'c:nullable');
     return receivedValue;
   }
@@ -494,8 +497,8 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
 
   if (schemaData.union) {
     // The union's own asserts see the value whichever member ends up matching, so they are declared
-    // over `unknown` and run before any member is tried.
-    runValidations(schemaData, receivedValue, exCtx);
+    // over `unknown` and run before any member is tried. Not for null, which no assertion is given.
+    if (receivedValue !== null) runValidations(schemaData, receivedValue, exCtx);
 
     const attemptErrors: ValidationErrorData[] = [];
     for (const memberSchema of schemaData.union) {
@@ -626,7 +629,7 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
       const receivedObjectValuePropery = receivedObject[keyOfSchema];
       if (
         receivedObjectValuePropery === undefined &&
-        !valueSchemaData.isOptional &&
+        !_admits(valueOfSchema, 'isOptional') &&
         // A property with a default is not missing: innerCheck substitutes the value below. The
         // check used to run first and reject it, so default() could never apply to a property.
         valueSchemaData.defaultValue === undefined

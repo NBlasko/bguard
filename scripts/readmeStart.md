@@ -438,6 +438,10 @@ const shapeSchema = union([
 > **Notice:** A member whose `transformBeforeValidation` coerces the value will match everything, so
 > nothing after it is ever reached. Order members from most to least specific.
 
+A union takes `null` when a member is `nullable()`, and may be left out when a member is `optional()`, as
+its inferred type says. A member's `default()` does not make the union optional; put the default on the
+union.
+
 #### <a id="h4_record"> record(keySchema, valueSchema) </a>
 
 Validates an object whose keys are not known in advance. Every key is checked against `keySchema` and

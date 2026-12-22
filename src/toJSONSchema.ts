@@ -1,5 +1,6 @@
 import type { BaseType } from './commonTypes';
 import { CommonSchema, type ValidatorContext } from './core';
+import { _admits } from './helpers/admits';
 import { _cloneValue } from './helpers/cloneValue';
 import { BuildSchemaError } from './exceptions';
 import { ctxSymbol } from './helpers/constants';
@@ -169,7 +170,7 @@ function baseOf(schemaData: ValidatorContext, context: Context): JSONSchema {
       setOwnProperty(properties, key, generate(valueSchema, context));
 
       // A default supplies the value, so the caller need not send it — the same rule InferInput follows.
-      if (!valueSchemaData.isOptional && valueSchemaData.defaultValue === undefined) required.push(key);
+      if (!_admits(valueSchema, 'isOptional') && valueSchemaData.defaultValue === undefined) required.push(key);
     }
 
     const objectSchema: JSONSchema = { type: 'object', properties };

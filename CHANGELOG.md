@@ -45,6 +45,10 @@ was rejected when the transform expected the raw input, and an invalid one was a
 transform happened to repair it. A schema with `customAsync` can now have a default; the async
 assertions run on it when it is used.
 
+**A `union` takes `null` or `undefined` when one of its members does.** `union([string().nullable(),
+number()])` inferred `string | number | null` but rejected `null`; the same went for `optional()` and
+`undefined`. An object property holding a union with an optional member may now be left out.
+
 **Generated output:**
 
 - `codeGen` quotes property names that are not identifiers. `object({ 'my-key': … })` produced
