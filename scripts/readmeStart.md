@@ -334,6 +334,10 @@ Sets a default value if the received value is `undefined`. The default value mus
 > **Notice:** Additionally, `default()` must be the last method in the chain because it validates during schema build time that the default value is compatible with the rest of the schema. For example, if the schema is `number()`, the default value cannot be a `string`.
 
 
+A rule that reads `ctx.ref`, or `ctx.sibling` beside the schema itself, is skipped by that check, because
+the default has nothing around it yet. It runs when the default is used, so a default that breaks such a
+rule is reported by the parse instead.
+
 A default also applies to a property of an object schema, so the property may be omitted from the
 received value:
 
@@ -533,16 +537,25 @@ const categorySchema: CommonSchema = object({
 ```
 
 The inferred type is the one you supply, because TypeScript cannot infer a type through a
-self-reference. `typeName` is what `codeGen` emits at the recursion point — without it, code
-generation would descend into the schema again and never finish, which is why it is required.
+self-reference. A `lazy` takes `null` or `undefined` when the schema behind it does, so `nullable()` and
+`optional()` need not be repeated on it; a `default()` behind it is not seen.
+
+`typeName` is what `codeGen` emits at the recursion point — without it, code generation would descend into the schema again and never finish, which is why it is required. Give each
+schema its own name: `toJSONSchema` throws a `BuildSchemaError` when two different ones share one.
 
 > **Notice:** Recursive *schemas* are supported; cyclic *values* are not. Validation follows the data,
 > so a value containing a cycle recurses until the call stack is exhausted.
 
+> **Notice:** In a recursive `union`, declare the property that tells the members apart first. A member is
+> given up at its first error, so the recursive part is then validated only by the member that matches.
+
 > **Notice:** Have the getter return the same schema every time, as above, not build a new one. Inside a
 > recursive `union`, a schema built anew on every call is validated anew too, and the work doubles with every
 > level of the input. The same happens when a transform inside the recursion builds a new value for the
-> recursive part, even a shallow copy. Set a low `maxDepth` for such a schema if the input is untrusted.
+> recursive part, even a shallow copy. The parse is abandoned with a `'c:unionAttempts'` error once unions
+> have been tried 10,000 times at one place in the input. That bounds the
+> attempts, not what each one costs: with much data under the union, a parse may still take many seconds. For
+> untrusted input avoid such a schema, or set a low `maxUnionAttempts` parse option.
 
 ### <a id="h3_standard_schema"> Standard Schema </a>
 
@@ -613,6 +626,10 @@ partial(userSchema);                // { id?: string; name?: string; secret?: st
 extend(userSchema, { age: number() });  // adds age
 required(partial(userSchema));      // back to all required
 ```
+
+`partial` removes the `default()` of a property. A property left out stays out, as in TypeScript's
+`Partial`, so an update validated with the result changes only what was sent. To keep a default, declare
+the property again: `extend(partial(schema), { page: number().default(1) })`.
 
 `extend` replaces a property that is already declared, which is the difference from `intersection`:
 `intersection` rejects a duplicate key because it has no basis for choosing, while `extend` is an
@@ -868,7 +885,11 @@ Pass `dialect: null` to leave out `$schema`, which is what you want when embeddi
 OpenAPI `components.schemas` entry.
 
 Where the two cannot agree exactly, bguard is the stricter side: a value bguard accepts passes the
-generated document too. `isValidDateTime` rejects leap seconds and a lowercase `t`/`z`, which
+generated document too, with one exception. `minLength` counts as JavaScript's `length` does, in UTF-16
+units, and JSON Schema counts characters. `'😀'` has a `length` of 2, so it passes `minLength(2)` but not
+the document. For `maxLength` the difference goes the other way, and bguard is again the stricter side.
+
+`isValidDateTime` rejects leap seconds and a lowercase `t`/`z`, which
 `format: 'date-time'` allows. `isValidTime` is emitted as a `pattern`, because JSON Schema's
 `format: 'time'` requires an offset that `isValidTime` rejects. A `regExp` with an `i`, `m`, `s`, `y` or
 `v` flag is left out, since a `pattern` cannot carry flags. `validUrl` takes only `http`/`https` (or the

@@ -1,23 +1,21 @@
 import { WithObject, WithUnion } from '../../commonTypes';
-import { CommonSchema, ObjectShapeSchemaType } from '../../core';
+import { CommonSchema, ObjectShapeSchemaType, WithoutBrand } from '../../core';
 import { ctxSymbol } from '../../helpers/constants';
 import { ObjectSchema } from './index';
 import { _objectFrom, _shapeOf } from './pick';
 import { setOwnProperty } from '../../helpers/setOwnProperty';
 
-/**
- * Named rather than written inline in both the signature and the cast: the two spellings of the same
- * mapped type are not provably identical to the compiler once `~standard` puts a deferred
- * `InferType<this>` inside them.
- *
- * Removing the brand rather than trying to recover the type it wraps, because an intersection cannot
- * be taken apart again. What matters to `InferType` is that the result no longer carries the marker.
- */
+// Named rather than written inline in both the signature and the cast: the two spellings of the same
+// mapped type are not provably identical to the compiler once `~standard` puts a deferred
+// `InferType<this>` inside them.
+//
+// Removing the brand rather than trying to recover the type it wraps, because an intersection cannot
+// be taken apart again. What matters to `InferType` is that the result no longer carries the marker.
 // A union is required only when none of its members is optional, so they are tightened as well.
 type RequiredSchema<T> =
   T extends WithUnion<unknown, infer M extends readonly unknown[]>
-    ? WithUnion<Omit<T, 'validation_undefined' | 'validation_union'>, { [I in keyof M]: RequiredSchema<M[I]> }>
-    : Omit<T, 'validation_undefined'>;
+    ? WithUnion<WithoutBrand<T, 'validation_undefined' | 'validation_union'>, { [I in keyof M]: RequiredSchema<M[I]> }>
+    : WithoutBrand<T, 'validation_undefined'>;
 
 type RequiredShape<T extends ObjectShapeSchemaType> = { [K in keyof T]: RequiredSchema<T[K]> };
 
@@ -26,6 +24,8 @@ function tighten(schema: CommonSchema): CommonSchema {
   const tightened = schema.clone();
   const schemaData = tightened[ctxSymbol];
   delete schemaData.isOptional;
+  // What is behind a lazy schema may be optional too. It is not resolved here, which would defeat the point.
+  if (schemaData.lazy) schemaData.lazy.isRequired = true;
   if (schemaData.union) schemaData.union = schemaData.union.map(tighten);
   return tightened;
 }
