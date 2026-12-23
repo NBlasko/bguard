@@ -25,7 +25,9 @@ import { getTranslationByLocale } from './translationMap';
 import { ctxSymbol } from './helpers/constants';
 import { pickPath } from './helpers/pickPath';
 import { setOwnProperty } from './helpers/setOwnProperty';
-import { UnionMemo } from './helpers/unionMemo';
+import { _readProperty } from './helpers/readProperty';
+import { _resolveLazy } from './helpers/resolveLazy';
+import { maxUnionAttempts, UnionMemo } from './helpers/unionMemo';
 import type { BguardStandardIssue, BguardStandardProps, BguardStandardResult } from './standardSchema';
 import type { RefRead } from './refTracking';
 
@@ -78,6 +80,12 @@ function resolveMaxDepth(maxDepth?: number): number {
   return maxDepth;
 }
 
+/**
+ * Thrown by `ref` and `sibling` while a default is checked, where the value they ask for does not exist yet.
+ * Never leaves `runValidations`.
+ */
+class NotAvailableYet extends Error {}
+
 export class ExceptionContext {
   constructor(
     public readonly initialReceived: unknown,
@@ -99,6 +107,8 @@ export class ExceptionContext {
     public readonly maxDepth: number = defaultMaxDepth,
     /** What the unions at this location and under it came to, while inside a union. See `UnionMemo`. */
     public readonly unionMemo?: UnionMemo,
+    /** Set while `default()` checks its value, which has no surroundings yet. See `checkDefault`. */
+    public readonly checkingDefault = false,
   ) {}
 
   /**
@@ -120,6 +130,7 @@ export class ExceptionContext {
       this.refReads,
       this.maxDepth,
       this.unionMemo,
+      this.checkingDefault,
     );
   }
 
@@ -156,6 +167,7 @@ export class ExceptionContext {
       this.refReads,
       this.maxDepth,
       this.unionMemo?.at(pathSegment),
+      this.checkingDefault,
     );
   }
 
@@ -199,6 +211,8 @@ export class ExceptionContext {
   public ref(path: string): unknown;
   public ref<T, V>(pick: (root: T) => V): V;
   public ref<T, V>(pathOrPick: string | ((root: T) => V)): unknown {
+    if (this.checkingDefault) throw new NotAvailableYet();
+
     const segments = typeof pathOrPick === 'string' ? pathOrPick.split('.') : pickPath(pathOrPick);
 
     return this.readAbsolute(segments);
@@ -245,6 +259,8 @@ export class ExceptionContext {
   public sibling<T, V>(pick: (parent: T) => V): V;
   public sibling<T, V>(nameOrPick: string | ((parent: T) => V)): unknown {
     if (this.path.length === 0) {
+      if (this.checkingDefault) throw new NotAvailableYet();
+
       throw new BuildSchemaError('ctx.sibling is not available on the root, which has no parent. Use ctx.ref');
     }
 
@@ -281,7 +297,7 @@ export class ExceptionContext {
       // a TypeError, which parseOrFail turned into a bare 'Something unexpected happened' with no
       // indication of which assert or which path was at fault.
       if (ref === null || ref === undefined) return undefined;
-      ref = (ref as Record<string, unknown>)[el];
+      ref = _readProperty(ref, el);
     }
 
     return ref;
@@ -368,7 +384,13 @@ export type AssertInput<T> =
  */
 function runValidations(schemaData: ValidatorContext, receivedValue: unknown, exCtx: ExceptionContext) {
   schemaData.requiredValidations.forEach((requiredValidation) => {
-    requiredValidation(receivedValue, exCtx);
+    try {
+      requiredValidation(receivedValue, exCtx);
+    } catch (e) {
+      // A rule about another field cannot be judged for a default that is still on its own. It runs when
+      // the default is used, like any other rule.
+      if (!(e instanceof NotAvailableYet)) throw e;
+    }
   });
 
   if (schemaData.asyncValidations?.length) exCtx.enqueueAsync(schemaData.asyncValidations, receivedValue);
@@ -423,6 +445,7 @@ function tryMembers(
       exCtx.refReads,
       exCtx.maxDepth,
       memo,
+      exCtx.checkingDefault,
     );
 
     const value = innerCheck(memberSchema, receivedValue, attemptCtx);
@@ -512,15 +535,9 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
   }
 
   if (schemaData.lazy) {
-    // Resolved on first use rather than at construction, which is what lets a schema refer to
-    // itself. The result is cached on the context so the thunk runs once.
-    schemaData.lazy.resolved ??= schemaData.lazy.getSchema();
-
-    if (!(schemaData.lazy.resolved instanceof CommonSchema))
-      throw new BuildSchemaError('Invalid schema returned from lazy method');
-
+    const resolved = _resolveLazy(schemaData.lazy);
     const errorsBefore = exCtx.errors?.length;
-    const parsedLazy = innerCheck(schemaData.lazy.resolved, receivedValue, exCtx);
+    const parsedLazy = innerCheck(resolved, receivedValue, exCtx);
 
     // The lazy schema's own assertions, which used to be skipped without a word. They run after the
     // schema behind it, and only if that one passed: until then the value is not known to be of the type
@@ -566,6 +583,11 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
 
     let outcome = exCtx.unionMemo?.recall(schema, untransformed);
     if (!outcome) {
+      // Thrown even when errors are collected: inside a union an issue only means that a member did not
+      // match, and the parse would go on to the next one. Nothing short of leaving bounds the work.
+      if (exCtx.unionMemo?.spend() === false)
+        exCtx.withErrors(undefined).addIssue(maxUnionAttempts, receivedValue, 'c:unionAttempts');
+
       outcome = { received: untransformed, ...tryMembers(schemaData.union, receivedValue, exCtx, schemaData.meta) };
       if (typeof receivedValue === 'object') exCtx.unionMemo?.remember(schema, outcome);
     }
@@ -673,7 +695,7 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
 
     for (const [keyOfSchema, valueOfSchema] of Object.entries(shapeSchema)) {
       const valueSchemaData = valueOfSchema[ctxSymbol];
-      const receivedObjectValuePropery = receivedObject[keyOfSchema];
+      const receivedObjectValuePropery = _readProperty(receivedObject, keyOfSchema);
       if (
         receivedObjectValuePropery === undefined &&
         !_admits(valueOfSchema, 'isOptional') &&
@@ -722,6 +744,14 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
 
 export type ObjectShapeSchemaType = Record<string, CommonSchema>;
 
+/**
+ * A schema type with some of its brands taken off.
+ *
+ * `Omit` alone leaves something that is no longer a `CommonSchema`, since a mapped type drops protected
+ * members, so the result could not be given to another object utility.
+ */
+export type WithoutBrand<T, Brand extends string> = CommonSchema & Omit<T, Brand | keyof CommonSchema>;
+
 export interface RecordSchemaType {
   key: CommonSchema;
   value: CommonSchema;
@@ -733,6 +763,8 @@ export interface LazySchemaType {
   getSchema: () => CommonSchema;
   /** Filled on first use, so the thunk runs once however many values are validated. */
   resolved?: CommonSchema;
+  /** Set by `required()`: the property has to be there even if the schema behind this one is optional. */
+  isRequired?: boolean;
 }
 
 export interface ValidatorContext {
@@ -1064,7 +1096,8 @@ export function parseOrFail<T extends CommonSchema>(
  * transform expected the raw input, and let a bad one through when the transform happened to repair it.
  *
  * Async validations cannot be awaited while a schema is being built, so they are collected and dropped;
- * they run on the default when it is used.
+ * they run on the default when it is used. So does a rule that reads `ctx.ref`, or `ctx.sibling` of the
+ * schema's own neighbours, since there is nothing around the default to read yet.
  */
 function checkDefault(schema: CommonSchema, defaultValue: unknown): unknown {
   const untransformed = schema.clone();
@@ -1074,7 +1107,19 @@ function checkDefault(schema: CommonSchema, defaultValue: unknown): unknown {
   return innerCheck(
     untransformed,
     defaultValue,
-    new ExceptionContext(defaultValue, getTranslationByLocale(), '', undefined, meta, [], []),
+    new ExceptionContext(
+      defaultValue,
+      getTranslationByLocale(),
+      '',
+      undefined,
+      meta,
+      [],
+      [],
+      undefined,
+      undefined,
+      undefined,
+      true,
+    ),
   );
 }
 
@@ -1174,12 +1219,14 @@ export function parse<T extends CommonSchema>(
   receivedValue: unknown,
   options?: ParseAllOptions,
 ): [ValidationErrorData[], null] | [null, InferType<T>] {
+  const errors: ValidationErrorData[] | undefined = options?.getAllErrors ? [] : undefined;
+
   try {
     const ctx = new ExceptionContext(
       receivedValue,
       getTranslationByLocale(options?.lng),
       '',
-      options?.getAllErrors ? [] : undefined,
+      errors,
       schema[ctxSymbol].meta,
       // Two positional skips to reach `refReads`: the root `path`, left to the constructor's own
       // default rather than repeating `[]` here, and `pending`, which a synchronous parse has none of.
@@ -1191,21 +1238,12 @@ export function parse<T extends CommonSchema>(
 
     const parsedValue = innerCheck(schema, receivedValue, ctx) as InferType<T>;
 
-    if (ctx.errors?.length) {
-      return [ctx.errors, null];
-    }
+    if (errors?.length) return [errors, null];
 
     return [null, parsedValue];
   } catch (e) {
-    if (e instanceof ValidationError) {
-      delete e.stack;
-      return [[e], null];
-    }
-
-    if (e instanceof BuildSchemaError) throw e;
-
-    // Anything else came from a custom assert, which can throw whatever it likes.
-    return [[unexpectedError()], null];
+    // What was collected before the throw is still true, so it is reported along with it.
+    return [[...(errors ?? []), errorFromThrown(e)], null];
   }
 }
 
@@ -1290,10 +1328,25 @@ function unexpectedError(): ValidationErrorData {
   };
 }
 
+/** What ended a parse early, as an error to report. A mistake in the schema itself is thrown on instead. */
+function errorFromThrown(e: unknown): ValidationErrorData {
+  if (e instanceof BuildSchemaError) throw e;
+  if (e instanceof ValidationError) {
+    delete e.stack;
+    return e;
+  }
+
+  // Anything else came from a custom assert, which can throw whatever it likes.
+  return unexpectedError();
+}
+
 async function settlePending(pending: PendingValidation[]) {
-  await Promise.all(
+  // All are waited for even when one rejects, or the issues of those still running would be lost.
+  const settled = await Promise.allSettled(
     pending.flatMap(({ validations, received, ctx }) => validations.map((validation) => validation(received, ctx))),
   );
+
+  for (const result of settled) if (result.status === 'rejected') throw result.reason;
 }
 
 /**
@@ -1338,10 +1391,8 @@ export async function parseAsync<T extends CommonSchema>(
 
     return [null, parsedValue];
   } catch (e) {
-    if (e instanceof BuildSchemaError) throw e;
-
-    // Anything else came from a custom assert, which can throw whatever it likes.
-    return [[unexpectedError()], null];
+    const all = [...errors, errorFromThrown(e)];
+    return [options?.getAllErrors ? all : all.slice(0, 1), null];
   }
 }
 

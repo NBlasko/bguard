@@ -444,6 +444,10 @@ Sets a default value if the received value is `undefined`. The default value mus
 > **Notice:** Additionally, `default()` must be the last method in the chain because it validates during schema build time that the default value is compatible with the rest of the schema. For example, if the schema is `number()`, the default value cannot be a `string`.
 
 
+A rule that reads `ctx.ref`, or `ctx.sibling` beside the schema itself, is skipped by that check, because
+the default has nothing around it yet. It runs when the default is used, so a default that breaks such a
+rule is reported by the parse instead.
+
 A default also applies to a property of an object schema, so the property may be omitted from the
 received value:
 
@@ -643,8 +647,11 @@ const categorySchema: CommonSchema = object({
 ```
 
 The inferred type is the one you supply, because TypeScript cannot infer a type through a
-self-reference. `typeName` is what `codeGen` emits at the recursion point — without it, code
-generation would descend into the schema again and never finish, which is why it is required.
+self-reference. A `lazy` takes `null` or `undefined` when the schema behind it does, so `nullable()` and
+`optional()` need not be repeated on it; a `default()` behind it is not seen.
+
+`typeName` is what `codeGen` emits at the recursion point — without it, code generation would descend into the schema again and never finish, which is why it is required. Give each
+schema its own name: `toJSONSchema` throws a `BuildSchemaError` when two different ones share one.
 
 > **Notice:** Recursive *schemas* are supported; cyclic *values* are not. Validation follows the data,
 > so a value containing a cycle recurses until the call stack is exhausted.
@@ -652,7 +659,8 @@ generation would descend into the schema again and never finish, which is why it
 > **Notice:** Have the getter return the same schema every time, as above, not build a new one. Inside a
 > recursive `union`, a schema built anew on every call is validated anew too, and the work doubles with every
 > level of the input. The same happens when a transform inside the recursion builds a new value for the
-> recursive part, even a shallow copy. Set a low `maxDepth` for such a schema if the input is untrusted.
+> recursive part, even a shallow copy. The parse is abandoned with a `'c:unionAttempts'` error once unions
+> have been tried 1,000 times at one place in the input; a low `maxDepth` stops such an input sooner.
 
 ### <a id="h3_standard_schema"> Standard Schema </a>
 
@@ -723,6 +731,10 @@ partial(userSchema);                // { id?: string; name?: string; secret?: st
 extend(userSchema, { age: number() });  // adds age
 required(partial(userSchema));      // back to all required
 ```
+
+`partial` removes the `default()` of a property. A property left out stays out, as in TypeScript's
+`Partial`, so an update validated with the result changes only what was sent. To keep a default, declare
+the property again: `extend(partial(schema), { page: number().default(1) })`.
 
 `extend` replaces a property that is already declared, which is the difference from `intersection`:
 `intersection` rejects a duplicate key because it has no basis for choosing, while `extend` is an
@@ -978,7 +990,11 @@ Pass `dialect: null` to leave out `$schema`, which is what you want when embeddi
 OpenAPI `components.schemas` entry.
 
 Where the two cannot agree exactly, bguard is the stricter side: a value bguard accepts passes the
-generated document too. `isValidDateTime` rejects leap seconds and a lowercase `t`/`z`, which
+generated document too, with one exception. `minLength` counts as JavaScript's `length` does, in UTF-16
+units, and JSON Schema counts characters. `'😀'` has a `length` of 2, so it passes `minLength(2)` but not
+the document. For `maxLength` the difference goes the other way, and bguard is again the stricter side.
+
+`isValidDateTime` rejects leap seconds and a lowercase `t`/`z`, which
 `format: 'date-time'` allows. `isValidTime` is emitted as a `pattern`, because JSON Schema's
 `format: 'time'` requires an offset that `isValidTime` rejects. A `regExp` with an `i`, `m`, `s`, `y` or
 `v` flag is left out, since a `pattern` cannot carry flags. `validUrl` takes only `http`/`https` (or the
@@ -1384,6 +1400,7 @@ We have two sets of translations: common errors and specific assertions.
 'c:nan': 'The received number is not a valid number',
 'c:infinity': 'The received number is not finite',
 'c:union': 'The received value does not match any of the expected types',
+'c:unionAttempts': 'The received value takes too many attempts to match against a union',
 'c:maxDepth': 'The received value is nested deeper than the {{e}} levels allowed',
 'c:tupleLength': 'The received tuple has {{r}} entries but {{e}} were expected',
 ```
@@ -1838,6 +1855,7 @@ import { maxLength } from 'bguard/string/maxLength';
 ```
         
 * _Description_ Asserts that the length of a string value is not greater than a specified maximum length.
+ The length is JavaScript's, in UTF-16 units, so most emoji count as two or more.
 * _Param_ {number} expected The maximum allowed length for the string.
 * _Throws_ {ValidationError} if the length of the received value is greater than the expected length.
 * _Example_
@@ -1856,6 +1874,7 @@ import { minLength } from 'bguard/string/minLength';
 ```
         
 * _Description_ Asserts that the length of a string value is not less than a specified minimum length.
+ The length is JavaScript's, in UTF-16 units, so most emoji count as two or more.
 * _Param_ {number} expected The minimum required length for the string.
 * _Throws_ {ValidationError} if the length of the received value is less than the expected length.
 * _Example_
@@ -2658,14 +2677,14 @@ import { omit } from 'bguard/object/omit';
 import { partial } from 'bguard/object/partial';
 ```
         
-Named rather than written inline in both the signature and the cast: the two spellings of the same
- mapped type are not provably identical to the compiler once `~standard` puts a deferred
- `InferType<this>` inside them.
-
 * _Description_ Creates a new object schema in which every property is optional.
 
  Each property schema is made optional in its own right, so the original schema and the property
  schemas it holds are unchanged.
+
+ A property's `default()` is removed: a property left out stays out, as in TypeScript's `Partial`, rather
+ than being filled in. An update validated with the result then changes only what was sent. To keep a
+ default, declare the property again with `extend`.
 
  The source's object-level assertions are KEPT: this changes whether a property may be absent, not which properties the result
  has, so a rule about the source is still a rule about the result. `pick` and `omit` drop theirs, and
@@ -2743,13 +2762,6 @@ Builds a new object schema from a shape, carrying over the source's own settings
 import { required } from 'bguard/object/required';
 ```
         
-Named rather than written inline in both the signature and the cast: the two spellings of the same
- mapped type are not provably identical to the compiler once `~standard` puts a deferred
- `InferType<this>` inside them.
-
- Removing the brand rather than trying to recover the type it wraps, because an intersection cannot
- be taken apart again. What matters to `InferType` is that the result no longer carries the marker.
-
 * _Description_ Creates a new object schema in which every property is required, the counterpart to
  `partial`.
 

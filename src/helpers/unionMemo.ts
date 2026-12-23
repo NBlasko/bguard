@@ -1,6 +1,15 @@
 import type { CommonSchema, UnionOutcome } from '../core';
 
 /**
+ * How many times unions may be validated anew at ONE location of the input before the parse is abandoned.
+ *
+ * What is remembered does not help when a transform inside the recursion builds a new value, or a lazy
+ * getter a new schema: the work then doubles with every level. Per location rather than per parse, so a
+ * long array never comes near it, however many unions its elements hold.
+ */
+export const maxUnionAttempts = 1_000;
+
+/**
  * What unions came to at one location of the input, and at the locations under it.
  *
  * Members of a union that share a recursive property would each validate everything under it, so without
@@ -11,6 +20,7 @@ import type { CommonSchema, UnionOutcome } from '../core';
  * `transformBeforeValidation` asks for: the same object is taken to have the same contents.
  */
 export class UnionMemo {
+  private attempts = 0;
   private outcomes?: Map<CommonSchema, UnionOutcome>;
   private children?: Map<PropertyKey, UnionMemo>;
 
@@ -20,6 +30,14 @@ export class UnionMemo {
     let child = this.children.get(segment);
     if (!child) this.children.set(segment, (child = new UnionMemo()));
     return child;
+  }
+
+  /**
+   * Counts a union validated at this location for real rather than from memory, and says whether that is
+   * still within the limit.
+   */
+  spend(): boolean {
+    return ++this.attempts <= maxUnionAttempts;
   }
 
   /** The outcome of a union for the same value, by identity, as it was before the union's transforms. */

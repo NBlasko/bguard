@@ -1,10 +1,11 @@
 import type { BaseType } from './commonTypes';
-import { CommonSchema, type ValidatorContext } from './core';
+import type { CommonSchema, ValidatorContext } from './core';
 import { _admits } from './helpers/admits';
 import { _cloneValue } from './helpers/cloneValue';
 import { BuildSchemaError } from './exceptions';
 import { ctxSymbol } from './helpers/constants';
 import { _unquoteStringLiteral } from './helpers/quoteStringLiteral';
+import { _resolveLazy } from './helpers/resolveLazy';
 import { setOwnProperty } from './helpers/setOwnProperty';
 
 export interface JSONSchema {
@@ -45,6 +46,8 @@ interface ConstrainedValidation {
 interface Context {
   /** Named subschemas, filled as lazy schemas are met so a recursive schema can reference itself. */
   definitions: Record<string, JSONSchema>;
+  /** The schema each finished definition was made from, so it is made once. */
+  sources: Map<string, CommonSchema>;
   /** Lazy type names currently being generated, so a self-reference emits a `$ref` instead of looping. */
   inProgress: Set<string>;
   /** Whether to emit `x-bguard-type`. */
@@ -109,18 +112,25 @@ function literalOf(schemaData: ValidatorContext): JSONSchema | undefined {
 
 function baseOf(schemaData: ValidatorContext, context: Context): JSONSchema {
   if (schemaData.lazy) {
-    const { typeName, getSchema } = schemaData.lazy;
+    const { typeName } = schemaData.lazy;
 
     // A self-reference resolves to a pointer, which is what stops generation from recursing forever.
     if (context.inProgress.has(typeName)) return { $ref: `#/$defs/${typeName}` };
 
-    schemaData.lazy.resolved ??= getSchema();
-    if (!(schemaData.lazy.resolved instanceof CommonSchema))
-      throw new BuildSchemaError('Invalid schema returned from lazy method');
+    const resolved = _resolveLazy(schemaData.lazy);
+    if (context.sources.get(typeName) === resolved) return { $ref: `#/$defs/${typeName}` };
 
     context.inProgress.add(typeName);
-    context.definitions[typeName] = generate(schemaData.lazy.resolved, context);
+    const definition = generate(resolved, context);
     context.inProgress.delete(typeName);
+
+    // Compared by content, since a getter may build the same schema anew on every call. The later of two
+    // different ones used to replace the earlier, and every reference to that one then described the wrong thing.
+    if (context.sources.has(typeName) && JSON.stringify(context.definitions[typeName]) !== JSON.stringify(definition))
+      throw new BuildSchemaError(`Two different lazy schemas are both named '${typeName}'`);
+
+    context.definitions[typeName] = definition;
+    context.sources.set(typeName, resolved);
 
     return { $ref: `#/$defs/${typeName}` };
   }
@@ -257,6 +267,7 @@ function mergeNull(schema: JSONSchema): JSONSchema {
 export function toJSONSchema(schema: CommonSchema, options?: ToJSONSchemaOptions): JSONSchema {
   const context: Context = {
     definitions: {},
+    sources: new Map(),
     inProgress: new Set(),
     vendorKeywords: options?.vendorKeywords === true,
   };

@@ -1,5 +1,47 @@
 # bguard
 
+## 0.15.0 `partial()` drops defaults, and `lazy()` takes what its schema takes
+
+### Changed
+
+**`partial()` removes the `default()` of a property.** It used to throw "Default value must be the last
+method called in schema". A property left out of the input now stays out of the result, as in TypeScript's
+`Partial`, rather than being filled in. To keep a default, declare the property again with `extend`.
+
+**A `lazy` takes `null` or `undefined` when the schema behind it does.** `lazy('X', () =>
+string().nullable())` rejected `null` unless `nullable()` was repeated on the `lazy` itself. An object
+property holding such a schema may now be left out, and is not listed under `required` in JSON Schema.
+`required()` still makes it mandatory.
+
+**A recursive `union` that cannot be answered from memory is abandoned** with a `'c:unionAttempts'` error,
+once unions have been tried 1,000 times at one place in the input. This concerns a transform that builds a
+new value inside the recursion, or a `lazy` getter that builds a new schema on every call: both took time
+exponential in the depth of the input. The amount of data is not limited.
+
+**`toJSONSchema` throws when two different `lazy` schemas share a name.** The later one replaced the
+earlier in `$defs`, so every reference to the earlier described the wrong thing.
+
+### Fixed
+
+**`default()` works on a schema with a rule that reads `ctx.sibling` or `ctx.ref`.** The default is checked
+when the schema is built, where there is nothing around it to read: `ctx.sibling` threw and `ctx.ref` read
+from the default itself. Such a rule is now skipped by that check, and runs when the default is used.
+
+**A rule that throws no longer hides the errors already found.** With `getAllErrors`, `parseAsync` and
+Standard Schema, "Something unexpected happened" is now added after them. `parseAsync` also waits for the
+other async rules when one rejects, and keeps their issues.
+
+**A property named `constructor` or `toString` is absent when the input does not have it.** It was read
+from `Object.prototype`, so `object({ constructor: string().optional() })` rejected `{}`.
+
+**The result of `required()` can be passed to `partial()`, `extend()` and the other object utilities.** It
+worked, but did not compile.
+
+### Documentation
+
+`minLength` and `maxLength` count UTF-16 units, as JavaScript's `length` does, while JSON Schema counts
+characters. `'😀'` passes `minLength(2)` but not the generated document. The README now says so.
+
 ## 0.14.0 Input types for `coerceNumber` and `coerceDate`, and marked dates in JSON Schema
 
 ### Added
@@ -35,8 +77,10 @@ taking a `number` now reports `unknown` rather than `number`, which is what it a
 **`treeifyErrors` could write to `Object.prototype`, and `flattenErrors` could throw.** Under a `record`
 the path of an error holds keys from the payload. `{"__proto__": {"x": …}}` made `treeifyErrors` set
 `Object.prototype.properties`, and a key such as `constructor` made both functions throw a `TypeError`.
-Such keys are now ordinary entries. If you call either function on errors from untrusted input validated
-by a `record`, update.
+Such keys are now ordinary entries. Versions 0.7.0 to 0.13.0 are affected. There, every object in the
+process inherits `properties` afterwards, and later error trees write into the same object, so those of
+unrelated requests can mix. If you call either function on errors from untrusted input validated by a
+`record`, update.
 
 **One wrong type no longer hides every other error.** With `getAllErrors`, `parseAsync` and Standard
 Schema, a schema's assertions still ran on a value of the wrong type. `string().custom(contains('x'))`

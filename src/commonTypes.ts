@@ -13,6 +13,7 @@ export interface TranslationErrorMap {
   'c:nan': string;
   'c:infinity': string;
   'c:union': string;
+  'c:unionAttempts': string;
   'c:maxDepth': string;
   'c:tupleLength': string;
   [val: string]: string;
