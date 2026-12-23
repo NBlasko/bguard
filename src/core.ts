@@ -1,4 +1,4 @@
-import { _admits } from './helpers/admits';
+import { _admits, _admitsDirectly } from './helpers/admits';
 import { isValidDateInner } from './helpers/isValidDateInner';
 import { _cloneValue } from './helpers/cloneValue';
 import { _timeOf } from './helpers/intrinsics';
@@ -27,7 +27,7 @@ import { pickPath } from './helpers/pickPath';
 import { setOwnProperty } from './helpers/setOwnProperty';
 import { _readProperty } from './helpers/readProperty';
 import { _resolveLazy } from './helpers/resolveLazy';
-import { maxUnionAttempts, UnionMemo } from './helpers/unionMemo';
+import { defaultMaxUnionAttempts, UnionMemo } from './helpers/unionMemo';
 import type { BguardStandardIssue, BguardStandardProps, BguardStandardResult } from './standardSchema';
 import type { RefRead } from './refTracking';
 
@@ -80,11 +80,28 @@ function resolveMaxDepth(maxDepth?: number): number {
   return maxDepth;
 }
 
+function resolveMaxUnionAttempts(maxUnionAttempts?: number): number {
+  if (maxUnionAttempts === undefined) return defaultMaxUnionAttempts;
+  if (!Number.isInteger(maxUnionAttempts) || maxUnionAttempts < 1)
+    throw new BuildSchemaError('maxUnionAttempts must be a positive integer');
+
+  return maxUnionAttempts;
+}
+
 /**
  * Thrown by `ref` and `sibling` while a default is checked, where the value they ask for does not exist yet.
  * Never leaves `runValidations`.
  */
 class NotAvailableYet extends Error {}
+
+/**
+ * The errors of a union member that is given up at its first issue. What it holds is never reported, only
+ * counted, and it is counted before the throw in case a custom rule catches what `addIssue` throws.
+ */
+class AttemptErrors extends Array<ValidationErrorData> {}
+
+/** Thrown to leave such a member, and never leaves `tryMembers`. One instance, so no stack is built. */
+const memberFailed = new Error('A union member did not match');
 
 export class ExceptionContext {
   constructor(
@@ -109,6 +126,8 @@ export class ExceptionContext {
     public readonly unionMemo?: UnionMemo,
     /** Set while `default()` checks its value, which has no surroundings yet. See `checkDefault`. */
     public readonly checkingDefault = false,
+    /** How often unions may be tried at one location. See `defaultMaxUnionAttempts`. */
+    public readonly maxUnionAttempts: number = defaultMaxUnionAttempts,
   ) {}
 
   /**
@@ -131,6 +150,7 @@ export class ExceptionContext {
       this.maxDepth,
       this.unionMemo,
       this.checkingDefault,
+      this.maxUnionAttempts,
     );
   }
 
@@ -168,6 +188,7 @@ export class ExceptionContext {
       this.maxDepth,
       this.unionMemo?.at(pathSegment),
       this.checkingDefault,
+      this.maxUnionAttempts,
     );
   }
 
@@ -304,6 +325,11 @@ export class ExceptionContext {
   }
 
   public addIssue(expectedValue: unknown, received: unknown, messageKey: string): never | void {
+    if (this.errors instanceof AttemptErrors) {
+      this.errors.length++;
+      throw memberFailed;
+    }
+
     // An issue is handed to the caller, and from Standard Schema to whatever library asked. The expected
     // value is often the schema's own state — the type list of `number()`, the array given to
     // `oneOfValues`, the Date given to `dateMax` — and so was `meta`. Changing them on an issue changed
@@ -416,15 +442,24 @@ function tryMembers(
   exCtx: ExceptionContext,
   meta?: MetaContext,
 ): MembersOutcome {
-  const attemptErrors: ValidationErrorData[] = [];
-  // Started by the outermost union, since nothing is visited twice outside one. See `UnionMemo`.
-  const memo = exCtx.unionMemo ?? (typeof receivedValue === 'object' ? new UnionMemo() : undefined);
+  // Started by the outermost union, whatever it was given, since a transform may build an object from
+  // text. Nothing is visited twice outside a union. See `UnionMemo`.
+  const memo = exCtx.unionMemo ?? new UnionMemo();
 
-  for (const memberSchema of members) {
-    // Only a member that takes null is given one: the transforms of the others were written for a value.
+  // Only a member that takes null is given one: the transforms of the others were written for a value. Those
+  // that say so themselves go first, since what is behind a lazy one may be this same union.
+  const candidates =
+    receivedValue === null
+      ? new Set([...members.filter((member) => _admitsDirectly(member, 'isNullable')), ...members])
+      : members;
+
+  for (const memberSchema of candidates) {
     if (receivedValue === null && !_admits(memberSchema, 'isNullable')) continue;
 
-    const errorsBefore = attemptErrors.length;
+    // Given up at the first issue. Going on would validate what is under a member whose discriminator has
+    // already failed, and in a recursive union every member did so at every level. Only a caller recording
+    // `ref` reads has it walked to the end, since the reads after the failure belong in the graph too.
+    const attemptErrors = exCtx.refReads ? [] : new AttemptErrors();
     // Async validations reached inside a member are collected separately and only kept if that member
     // wins. Sharing the outer list would let a rejected member's validations run and report issues.
     const pending: PendingValidation[] = [];
@@ -446,10 +481,15 @@ function tryMembers(
       exCtx.maxDepth,
       memo,
       exCtx.checkingDefault,
+      exCtx.maxUnionAttempts,
     );
 
-    const value = innerCheck(memberSchema, receivedValue, attemptCtx);
-    if (attemptErrors.length === errorsBefore) return { matched: true, value, pending };
+    try {
+      const value = innerCheck(memberSchema, receivedValue, attemptCtx);
+      if (attemptErrors.length === 0) return { matched: true, value, pending };
+    } catch (e) {
+      if (e !== memberFailed) throw e;
+    }
   }
 
   return { matched: false, pending: [] };
@@ -585,8 +625,8 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
     if (!outcome) {
       // Thrown even when errors are collected: inside a union an issue only means that a member did not
       // match, and the parse would go on to the next one. Nothing short of leaving bounds the work.
-      if (exCtx.unionMemo?.spend() === false)
-        exCtx.withErrors(undefined).addIssue(maxUnionAttempts, receivedValue, 'c:unionAttempts');
+      if (exCtx.unionMemo?.spend(exCtx.maxUnionAttempts) === false)
+        exCtx.withErrors(undefined).addIssue(exCtx.maxUnionAttempts, receivedValue, 'c:unionAttempts');
 
       outcome = { received: untransformed, ...tryMembers(schemaData.union, receivedValue, exCtx, schemaData.meta) };
       if (typeof receivedValue === 'object') exCtx.unionMemo?.remember(schema, outcome);
@@ -1076,6 +1116,9 @@ export function parseOrFail<T extends CommonSchema>(
       undefined,
       options?.refReads,
       resolveMaxDepth(options?.maxDepth),
+      undefined,
+      undefined,
+      resolveMaxUnionAttempts(options?.maxUnionAttempts),
     );
     return innerCheck(schema, receivedValue, ctx) as InferType<T>;
   } catch (e) {
@@ -1160,6 +1203,19 @@ interface ParseOptions {
    * parse(commentTree, untrustedPayload, { maxDepth: 20 });
    */
   maxDepth?: number;
+  /**
+   * How many times unions may be tried at one place in the input before the parse is abandoned with
+   * `'c:unionAttempts'`.
+   *
+   * Reached by a recursive union whose results cannot be remembered, because a transform inside the
+   * recursion builds a new value or a `lazy` getter a new schema. Lower it to bound that work for untrusted
+   * input; raise it for very wide unions nested several levels deep.
+   *
+   * Must be a positive integer; anything else is a `BuildSchemaError`.
+   *
+   * @default 10000
+   */
+  maxUnionAttempts?: number;
 }
 
 interface ParseAllOptions extends ParseOptions {
@@ -1234,6 +1290,9 @@ export function parse<T extends CommonSchema>(
       undefined,
       options?.refReads,
       resolveMaxDepth(options?.maxDepth),
+      undefined,
+      undefined,
+      resolveMaxUnionAttempts(options?.maxUnionAttempts),
     );
 
     const parsedValue = innerCheck(schema, receivedValue, ctx) as InferType<T>;
@@ -1379,6 +1438,9 @@ export async function parseAsync<T extends CommonSchema>(
       pending,
       options?.refReads,
       resolveMaxDepth(options?.maxDepth),
+      undefined,
+      undefined,
+      resolveMaxUnionAttempts(options?.maxUnionAttempts),
     );
 
     const parsedValue = innerCheck(schema, receivedValue, ctx) as InferType<T>;

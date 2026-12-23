@@ -2,7 +2,7 @@ import { expectEqualTypes } from '../../jest/setup';
 import { BuildSchemaError, codeGen, parse, parseAsync, parseOrFail, toJSONSchema, ValidationError } from '../';
 import { CommonSchema, ExceptionContext } from '../core';
 import { InferInput, InferType } from '../InferType';
-import { maxUnionAttempts } from '../helpers/unionMemo';
+import { defaultMaxUnionAttempts } from '../helpers/unionMemo';
 import { array } from '../asserts/array';
 import { lazy } from '../asserts/lazy';
 import { number } from '../asserts/number';
@@ -134,8 +134,8 @@ describe('a recursive union that cannot be remembered', () => {
   const members = (of: () => CommonSchema, change: (v: unknown) => never = (v) => v as never) =>
     union([
       number(),
-      object({ op: string().equalTo('add'), of: of() }).transformBeforeValidation(change),
-      object({ op: string().equalTo('mul'), of: of() }).transformBeforeValidation(change),
+      object({ of: of(), op: string().equalTo('add') }).transformBeforeValidation(change),
+      object({ of: of(), op: string().equalTo('mul') }).transformBeforeValidation(change),
     ]);
   const fresh = (): CommonSchema => members(() => lazy('Expr', fresh));
   const copying: CommonSchema = members(
@@ -150,7 +150,7 @@ describe('a recursive union that cannot be remembered', () => {
     const [errors] = parse(schema(), nest(60, 1), { getAllErrors: true });
     const last = errors!.at(-1)!;
     expect(last.code).toBe('c:unionAttempts');
-    expect(last.expected).toBe(maxUnionAttempts);
+    expect(last.expected).toBe(defaultMaxUnionAttempts);
     expect(last.path.length).toBeGreaterThan(5);
 
     expect(() => parseOrFail(schema(), nest(60, 1))).toThrow(ValidationError);
@@ -159,7 +159,7 @@ describe('a recursive union that cannot be remembered', () => {
 
   it('does not limit how much data there is', () => {
     const row = object({ v: union([number(), object({ n: union([number(), string()]) })]) });
-    const rows = Array.from({ length: maxUnionAttempts + 5 }, () => ({ v: { n: 'a' } }));
+    const rows = Array.from({ length: defaultMaxUnionAttempts + 5 }, () => ({ v: { n: 'a' } }));
     expect(parse(union([string(), array(row)]), rows)[0]).toBeNull();
   });
 });

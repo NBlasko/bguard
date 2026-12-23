@@ -1,13 +1,15 @@
 import type { CommonSchema, UnionOutcome } from '../core';
 
 /**
- * How many times unions may be validated anew at ONE location of the input before the parse is abandoned.
+ * How many times unions may be validated anew at ONE location of the input before the parse is abandoned,
+ * unless the `maxUnionAttempts` parse option says otherwise.
  *
  * What is remembered does not help when a transform inside the recursion builds a new value, or a lazy
  * getter a new schema: the work then doubles with every level. Per location rather than per parse, so a
- * long array never comes near it, however many unions its elements hold.
+ * long array never comes near it, however many unions its elements hold. High enough for wide unions nested
+ * in each other, where the count is the product of their members.
  */
-export const maxUnionAttempts = 1_000;
+export const defaultMaxUnionAttempts = 10_000;
 
 /**
  * What unions came to at one location of the input, and at the locations under it.
@@ -36,8 +38,8 @@ export class UnionMemo {
    * Counts a union validated at this location for real rather than from memory, and says whether that is
    * still within the limit.
    */
-  spend(): boolean {
-    return ++this.attempts <= maxUnionAttempts;
+  spend(limit: number): boolean {
+    return ++this.attempts <= limit;
   }
 
   /** The outcome of a union for the same value, by identity, as it was before the union's transforms. */

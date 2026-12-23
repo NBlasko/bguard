@@ -656,11 +656,15 @@ schema its own name: `toJSONSchema` throws a `BuildSchemaError` when two differe
 > **Notice:** Recursive *schemas* are supported; cyclic *values* are not. Validation follows the data,
 > so a value containing a cycle recurses until the call stack is exhausted.
 
+> **Notice:** In a recursive `union`, declare the property that tells the members apart first. A member is
+> given up at its first error, so the recursive part is then validated only by the member that matches.
+
 > **Notice:** Have the getter return the same schema every time, as above, not build a new one. Inside a
 > recursive `union`, a schema built anew on every call is validated anew too, and the work doubles with every
 > level of the input. The same happens when a transform inside the recursion builds a new value for the
 > recursive part, even a shallow copy. The parse is abandoned with a `'c:unionAttempts'` error once unions
-> have been tried 1,000 times at one place in the input; a low `maxDepth` stops such an input sooner.
+> have been tried 10,000 times at one place in the input. Lower the `maxUnionAttempts` parse option if the input is
+> untrusted.
 
 ### <a id="h3_standard_schema"> Standard Schema </a>
 
