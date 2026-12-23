@@ -663,8 +663,9 @@ schema its own name: `toJSONSchema` throws a `BuildSchemaError` when two differe
 > recursive `union`, a schema built anew on every call is validated anew too, and the work doubles with every
 > level of the input. The same happens when a transform inside the recursion builds a new value for the
 > recursive part, even a shallow copy. The parse is abandoned with a `'c:unionAttempts'` error once unions
-> have been tried 10,000 times at one place in the input. Lower the `maxUnionAttempts` parse option if the input is
-> untrusted.
+> have been tried 10,000 times at one place in the input. That bounds the
+> attempts, not what each one costs: with much data under the union, a parse may still take many seconds. For
+> untrusted input avoid such a schema, or set a low `maxUnionAttempts` parse option.
 
 ### <a id="h3_standard_schema"> Standard Schema </a>
 

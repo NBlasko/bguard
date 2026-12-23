@@ -22,6 +22,8 @@ export const defaultMaxUnionAttempts = 10_000;
  * `transformBeforeValidation` asks for: the same object is taken to have the same contents.
  */
 export class UnionMemo {
+  /** Names of the lazy members being tried with null here, so a union that reaches itself is left out. */
+  readonly tryingNull = new Set<string>();
   private attempts = 0;
   private outcomes?: Map<CommonSchema, UnionOutcome>;
   private children?: Map<PropertyKey, UnionMemo>;

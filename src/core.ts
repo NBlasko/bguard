@@ -88,11 +88,17 @@ function resolveMaxUnionAttempts(maxUnionAttempts?: number): number {
   return maxUnionAttempts;
 }
 
-/**
- * Thrown by `ref` and `sibling` while a default is checked, where the value they ask for does not exist yet.
- * Never leaves `runValidations`.
- */
-class NotAvailableYet extends Error {}
+/** Carried by the context while `default()` checks its value, which has nothing around it yet. */
+interface DefaultCheck {
+  /** Whether the rule being run asked `ref` or `sibling` for a value outside the default. */
+  readOutside: boolean;
+}
+
+/** Ends such a rule, which `runOnDefault` then ignores. */
+function leaveRule(check: DefaultCheck): never {
+  check.readOutside = true;
+  throw new Error('A default is checked before there is another field to read');
+}
 
 /** The errors of a union member being tried. They are never reported, so they are only counted. */
 class AttemptErrors extends Array<ValidationErrorData> {}
@@ -129,8 +135,8 @@ export class ExceptionContext {
     public readonly maxDepth: number = defaultMaxDepth,
     /** What the unions at this location and under it came to, while inside a union. See `UnionMemo`. */
     public readonly unionMemo?: UnionMemo,
-    /** Set while `default()` checks its value, which has no surroundings yet. See `checkDefault`. */
-    public readonly checkingDefault = false,
+    /** Set while `default()` checks its value. See `checkDefault`. */
+    public readonly defaultCheck?: DefaultCheck,
     /** How often unions may be tried at one location. See `defaultMaxUnionAttempts`. */
     public readonly maxUnionAttempts: number = defaultMaxUnionAttempts,
   ) {}
@@ -154,7 +160,7 @@ export class ExceptionContext {
       this.refReads,
       this.maxDepth,
       this.unionMemo,
-      this.checkingDefault,
+      this.defaultCheck,
       this.maxUnionAttempts,
     );
   }
@@ -192,7 +198,7 @@ export class ExceptionContext {
       this.refReads,
       this.maxDepth,
       this.unionMemo?.at(pathSegment),
-      this.checkingDefault,
+      this.defaultCheck,
       this.maxUnionAttempts,
     );
   }
@@ -237,7 +243,7 @@ export class ExceptionContext {
   public ref(path: string): unknown;
   public ref<T, V>(pick: (root: T) => V): V;
   public ref<T, V>(pathOrPick: string | ((root: T) => V)): unknown {
-    if (this.checkingDefault) throw new NotAvailableYet();
+    if (this.defaultCheck) leaveRule(this.defaultCheck);
 
     const segments = typeof pathOrPick === 'string' ? pathOrPick.split('.') : pickPath(pathOrPick);
 
@@ -285,7 +291,7 @@ export class ExceptionContext {
   public sibling<T, V>(pick: (parent: T) => V): V;
   public sibling<T, V>(nameOrPick: string | ((parent: T) => V)): unknown {
     if (this.path.length === 0) {
-      if (this.checkingDefault) throw new NotAvailableYet();
+      if (this.defaultCheck) leaveRule(this.defaultCheck);
 
       throw new BuildSchemaError('ctx.sibling is not available on the root, which has no parent. Use ctx.ref');
     }
@@ -410,18 +416,31 @@ export type AssertInput<T> =
             : unknown;
 
 /**
+ * Runs one rule on a value given to `default()`. A rule about another field cannot be judged for a default
+ * that is still on its own, so whatever it does after asking for one is ignored, including what it makes of
+ * the throw. It runs when the default is used, like any other rule.
+ */
+function runOnDefault(rule: RequiredValidation, received: unknown, exCtx: ExceptionContext, check: DefaultCheck) {
+  const issues: ValidationErrorData[] = [];
+  check.readOutside = false;
+
+  try {
+    rule(received, exCtx.withErrors(issues));
+  } catch (e) {
+    if (!check.readOutside && !issues.length) throw e;
+  }
+
+  if (!check.readOutside) issues.forEach((issue) => exCtx.addIssue(issue.expected, issue.received, issue.code));
+}
+
+/**
  * Runs a schema's own assertions. The async ones are only enqueued: they are awaited after the walk,
  * so a slow check never holds up the structural validation around it.
  */
 function runValidations(schemaData: ValidatorContext, receivedValue: unknown, exCtx: ExceptionContext) {
   schemaData.requiredValidations.forEach((requiredValidation) => {
-    try {
-      requiredValidation(receivedValue, exCtx);
-    } catch (e) {
-      // A rule about another field cannot be judged for a default that is still on its own. It runs when
-      // the default is used, like any other rule.
-      if (!(e instanceof NotAvailableYet)) throw e;
-    }
+    if (exCtx.defaultCheck) runOnDefault(requiredValidation, receivedValue, exCtx, exCtx.defaultCheck);
+    else requiredValidation(receivedValue, exCtx);
     leaveIfFailed(exCtx);
   });
 
@@ -452,14 +471,17 @@ function tryMembers(
   // text. Nothing is visited twice outside a union. See `UnionMemo`.
   const memo = exCtx.unionMemo ?? new UnionMemo();
 
-  // Only a member that takes null is given one: the transforms of the others were written for a value. Those
-  // that say so themselves go first, since what is behind a lazy one may be this same union.
+  // The members in order, except while `default()` checks a null: a lazy member may then name a constant that
+  // is still being built, so those that take null themselves go first. Only the verdict is used there.
   const candidates =
-    receivedValue === null
+    receivedValue === null && exCtx.defaultCheck
       ? new Set([...members.filter((member) => _admitsDirectly(member, 'isNullable')), ...members])
       : members;
 
   for (const memberSchema of candidates) {
+    const lazyName = receivedValue === null ? memberSchema[ctxSymbol].lazy?.typeName : undefined;
+    if (lazyName !== undefined && memo.tryingNull.has(lazyName)) continue;
+    // Only a member that takes null is given one: the transforms of the others were written for a value.
     if (receivedValue === null && !_admits(memberSchema, 'isNullable')) continue;
 
     // Given up at the first issue, see `leaveIfFailed`. Going on would validate what is under a member whose
@@ -485,15 +507,18 @@ function tryMembers(
       exCtx.refReads,
       exCtx.maxDepth,
       memo,
-      exCtx.checkingDefault,
+      exCtx.defaultCheck,
       exCtx.maxUnionAttempts,
     );
 
+    if (lazyName !== undefined) memo.tryingNull.add(lazyName);
     try {
       const value = innerCheck(memberSchema, receivedValue, attemptCtx);
       if (attemptErrors.length === 0) return { matched: true, value, pending };
     } catch (e) {
       if (e !== memberFailed) throw e;
+    } finally {
+      if (lazyName !== undefined) memo.tryingNull.delete(lazyName);
     }
   }
 
@@ -635,7 +660,9 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
         exCtx.withErrors(undefined).addIssue(exCtx.maxUnionAttempts, receivedValue, 'c:unionAttempts');
 
       outcome = { received: untransformed, ...tryMembers(schemaData.union, receivedValue, exCtx, schemaData.meta) };
-      if (typeof receivedValue === 'object') exCtx.unionMemo?.remember(schema, outcome);
+      // A union may fail for null only because a member that leads back to it was left out.
+      const partial = !outcome.matched && exCtx.unionMemo?.tryingNull.size;
+      if (typeof receivedValue === 'object' && !partial) exCtx.unionMemo?.remember(schema, outcome);
     }
 
     if (!outcome.matched) {
@@ -1167,7 +1194,7 @@ function checkDefault(schema: CommonSchema, defaultValue: unknown): unknown {
       undefined,
       undefined,
       undefined,
-      true,
+      { readOutside: false },
     ),
   );
 }
@@ -1411,7 +1438,9 @@ async function settlePending(pending: PendingValidation[]) {
     pending.flatMap(({ validations, received, ctx }) => validations.map((validation) => validation(received, ctx))),
   );
 
-  for (const result of settled) if (result.status === 'rejected') throw result.reason;
+  const reasons = settled.flatMap((result) => (result.status === 'rejected' ? [result.reason as unknown] : []));
+  // A mistake in the schema itself first: anything else would be reported in its place.
+  if (reasons.length) throw reasons.find((reason) => reason instanceof BuildSchemaError) ?? reasons[0];
 }
 
 /**
