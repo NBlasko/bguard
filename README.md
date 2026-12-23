@@ -446,7 +446,8 @@ Sets a default value if the received value is `undefined`. The default value mus
 
 A rule that reads `ctx.ref`, or `ctx.sibling` beside the schema itself, is skipped by that check, because
 the default has nothing around it yet. It runs when the default is used, so a default that breaks such a
-rule is reported by the parse instead.
+rule is reported by the parse instead. There, a rule inside the default reads what the default holds, as if
+that had been sent.
 
 A default also applies to a property of an object schema, so the property may be omitted from the
 received value:
@@ -648,7 +649,7 @@ const categorySchema: CommonSchema = object({
 
 The inferred type is the one you supply, because TypeScript cannot infer a type through a
 self-reference. A `lazy` takes `null` or `undefined` when the schema behind it does, so `nullable()` and
-`optional()` need not be repeated on it; a `default()` behind it is not seen.
+`optional()` need not be repeated on it, and a `default()` behind it fills in a missing value.
 
 `typeName` is what `codeGen` emits at the recursion point — without it, code generation would descend into the schema again and never finish, which is why it is required. Give each
 schema its own name: `toJSONSchema` throws a `BuildSchemaError` when two different ones share one.

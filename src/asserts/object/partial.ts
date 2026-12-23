@@ -16,7 +16,9 @@ type WithoutDefault<T> = T extends WithDefault<unknown> ? WithoutBrand<T, 'valid
 function relax(schema: CommonSchema): CommonSchema {
   const relaxed = schema.clone();
   // Removed before `optional()`, which refuses a schema that has one.
-  delete relaxed[ctxSymbol].defaultValue;
+  const schemaData = relaxed[ctxSymbol];
+  delete schemaData.defaultValue;
+  if (schemaData.lazy) schemaData.lazy.withoutDefault = true;
   return relaxed.optional();
 }
 

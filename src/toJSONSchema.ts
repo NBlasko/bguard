@@ -1,6 +1,6 @@
 import type { BaseType } from './commonTypes';
 import type { CommonSchema, ValidatorContext } from './core';
-import { _admits } from './helpers/admits';
+import { _admits, _hasDefault } from './helpers/admits';
 import { _cloneValue } from './helpers/cloneValue';
 import { BuildSchemaError } from './exceptions';
 import { ctxSymbol } from './helpers/constants';
@@ -177,13 +177,12 @@ function baseOf(schemaData: ValidatorContext, context: Context): JSONSchema {
     const required: string[] = [];
 
     for (const [key, valueSchema] of Object.entries(schemaData.object)) {
-      const valueSchemaData = valueSchema[ctxSymbol];
       // A shape key of `__proto__` would otherwise set the prototype of `properties` and be missing
       // from the emitted schema, which is how a declared property silently stops being described.
       setOwnProperty(properties, key, generate(valueSchema, context));
 
       // A default supplies the value, so the caller need not send it — the same rule InferInput follows.
-      if (!_admits(valueSchema, 'isOptional') && valueSchemaData.defaultValue === undefined) required.push(key);
+      if (!_admits(valueSchema, 'isOptional') && !_hasDefault(valueSchema)) required.push(key);
     }
 
     const objectSchema: JSONSchema = { type: 'object', properties };
