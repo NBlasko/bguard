@@ -21,8 +21,8 @@ exponential in the depth of the input. The amount of data is not limited.
 
 **A `union` gives up on a member at its first error.** The rest of the member used to be validated too,
 although its errors are never reported. A union whose members declare their discriminator first no longer
-walks the data once per member. Rules later in a member that has already failed are not run, unless the
-parse records `refReads`.
+walks the data once per member. Rules later in a member that has already failed are not run, so `refReads`
+does not record what they would have read.
 
 **`toJSONSchema` throws when two different `lazy` schemas share a name.** The later one replaced the
 earlier in `$defs`, so every reference to the earlier described the wrong thing.

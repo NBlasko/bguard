@@ -94,14 +94,19 @@ function resolveMaxUnionAttempts(maxUnionAttempts?: number): number {
  */
 class NotAvailableYet extends Error {}
 
-/**
- * The errors of a union member that is given up at its first issue. What it holds is never reported, only
- * counted, and it is counted before the throw in case a custom rule catches what `addIssue` throws.
- */
+/** The errors of a union member being tried. They are never reported, so they are only counted. */
 class AttemptErrors extends Array<ValidationErrorData> {}
 
-/** Thrown to leave such a member, and never leaves `tryMembers`. One instance, so no stack is built. */
+/** Thrown to leave a union member, and never leaves `tryMembers`. One instance, so no stack is built. */
 const memberFailed = new Error('A union member did not match');
+
+/**
+ * Leaves a union member that already has an issue. Done by the walk rather than by `addIssue`, which custom
+ * rules call: one that catches errors, or is async, would get hold of a throw that is not meant for it.
+ */
+function leaveIfFailed({ errors }: ExceptionContext) {
+  if (errors instanceof AttemptErrors && errors.length) throw memberFailed;
+}
 
 export class ExceptionContext {
   constructor(
@@ -327,7 +332,7 @@ export class ExceptionContext {
   public addIssue(expectedValue: unknown, received: unknown, messageKey: string): never | void {
     if (this.errors instanceof AttemptErrors) {
       this.errors.length++;
-      throw memberFailed;
+      return;
     }
 
     // An issue is handed to the caller, and from Standard Schema to whatever library asked. The expected
@@ -417,6 +422,7 @@ function runValidations(schemaData: ValidatorContext, receivedValue: unknown, ex
       // the default is used, like any other rule.
       if (!(e instanceof NotAvailableYet)) throw e;
     }
+    leaveIfFailed(exCtx);
   });
 
   if (schemaData.asyncValidations?.length) exCtx.enqueueAsync(schemaData.asyncValidations, receivedValue);
@@ -456,10 +462,9 @@ function tryMembers(
   for (const memberSchema of candidates) {
     if (receivedValue === null && !_admits(memberSchema, 'isNullable')) continue;
 
-    // Given up at the first issue. Going on would validate what is under a member whose discriminator has
-    // already failed, and in a recursive union every member did so at every level. Only a caller recording
-    // `ref` reads has it walked to the end, since the reads after the failure belong in the graph too.
-    const attemptErrors = exCtx.refReads ? [] : new AttemptErrors();
+    // Given up at the first issue, see `leaveIfFailed`. Going on would validate what is under a member whose
+    // discriminator has already failed, and in a recursive union every member did so at every level.
+    const attemptErrors = new AttemptErrors();
     // Async validations reached inside a member are collected separately and only kept if that member
     // wins. Sharing the outer list would let a rejected member's validations run and report issues.
     const pending: PendingValidation[] = [];
@@ -496,6 +501,7 @@ function tryMembers(
 }
 
 function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: ExceptionContext): unknown {
+  leaveIfFailed(exCtx);
   const schemaData = schema[ctxSymbol];
   const untransformed = receivedValue;
 

@@ -17,7 +17,7 @@ import type { CommonSchema } from '../core';
 export function _admits(schema: CommonSchema, flag: NullishFlag): boolean {
   // Asked first without following any lazy schema: its getter may name a constant that is still being
   // built, when `default()` is what asks, and need not be called if another member settles the question.
-  return _admitsDirectly(schema, flag) || followingLazy(schema, flag, []);
+  return _admitsDirectly(schema, flag) || followingLazy(schema, flag, new Set());
 }
 
 type NullishFlag = 'isNullable' | 'isOptional';
@@ -30,16 +30,17 @@ export function _admitsDirectly(schema: CommonSchema, flag: NullishFlag): boolea
   return Boolean(schemaData[flag] || schemaData.union?.some((member) => _admitsDirectly(member, flag)));
 }
 
-function followingLazy(schema: CommonSchema, flag: NullishFlag, visited: readonly string[]): boolean {
+function followingLazy(schema: CommonSchema, flag: NullishFlag, visited: Set<string>): boolean {
   const schemaData = schema[ctxSymbol];
   if (flag === 'isOptional' && schemaData.defaultValue !== undefined) return false;
   if (schemaData[flag]) return true;
   if (schemaData.union) return schemaData.union.some((member) => followingLazy(member, flag, visited));
 
   const { lazy } = schemaData;
-  if (!lazy || visited.includes(lazy.typeName) || (flag === 'isOptional' && lazy.isRequired)) return false;
+  if (!lazy || visited.has(lazy.typeName) || (flag === 'isOptional' && lazy.isRequired)) return false;
 
-  return followingLazy(_resolveLazy(lazy), flag, [...visited, lazy.typeName]);
+  visited.add(lazy.typeName);
+  return followingLazy(_resolveLazy(lazy), flag, visited);
 }
 
 /**
