@@ -37,7 +37,7 @@ export default async (): Promise<Config.InitialOptions> => ({
           // Jest loads the suite as CommonJS. The root tsconfig targets node16 module resolution,
           // which ts-jest only supports alongside isolatedModules, so pin the module kind here.
           module: 'commonjs',
-          moduleResolution: 'node10',
+          moduleResolution: 'bundler',
         },
       },
     ],

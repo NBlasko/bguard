@@ -2,7 +2,7 @@
   "name": "bguard",
   "private": false,
   "license": "MIT",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "main": "lib/index.js",
   "module": "lib/index.mjs",
   "types": "lib/index.d.ts",
@@ -38,10 +38,9 @@
     "build": "tsc",
     "build:package": "tsup",
     "watch": "tsc -w",
-    "start": "node build/src/index.js",
     "test": "jest --config=./jest/config.ts",
     "test:watch": "jest --watch --config=./jest/config.ts",
-    "test:coverage": "jest --watchAll=false --runInBand --config=./jest/config.ts --coverage",
+    "test:coverage": "jest --watchAll=false --maxWorkers=50% --config=./jest/config.ts --coverage",
     "lint": "eslint \"src/**/*.ts\"",
     "lint:fix": "eslint \"src/**/*.ts\" --fix",
     "prettier": "prettier --check src jest scripts",
@@ -70,7 +69,7 @@
     "ts-jest": "^29.4.15",
     "ts-node": "^10.9.2",
     "tsup": "^9.0.0",
-    "typescript": "^5.9.3"
+    "typescript": "^6.0.3"
   },
   "tsup": {
     "entry": [

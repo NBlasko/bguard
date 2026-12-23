@@ -1,5 +1,25 @@
 # bguard
 
+## 0.16.0 Defaults behind `lazy()`, and rules inside a default
+
+### Changed
+
+**A `lazy` uses the `default()` of the schema behind it.** `object({ page: lazy('Page', () =>
+number().default(1)) })` reported `page` as missing. It is now filled in, and not listed under `required` in
+JSON Schema. A `default()` or `optional()` on the `lazy` itself comes first, and `partial()` removes the default
+behind it like any other.
+
+### Fixed
+
+**A rule inside a used default reads what the default holds.** `ctx.ref` and `ctx.sibling` read the original
+input, where the default is not, so `object({ password: string(), confirm: string().custom(sameAsPassword)
+}).default({ … })` failed its own rule whenever the default was used. The rest of the input is read as before,
+and so is a field with a default read from outside it: that gives what was sent.
+
+### Internal
+
+Built with TypeScript 6.0, and tested on Node 22, 24 and 26. Releases are built on Node 26.
+
 ## 0.15.0 `partial()` drops defaults, and `lazy()` takes what its schema takes
 
 ### Changed

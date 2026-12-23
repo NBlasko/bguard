@@ -48,3 +48,17 @@ function followingLazy(schema: CommonSchema, flag: NullishFlag, visited: Set<str
  * whose type is the one it was given.
  */
 export const _mayBeAbsent = (schema: CommonSchema): boolean => _admitsDirectly(schema, 'isOptional');
+
+/** Whether a missing value is filled in: by the schema's own default, or by that of the schema behind a `lazy`. */
+export function _hasDefault(schema: CommonSchema): boolean {
+  const visited = new Set<string>();
+  let { defaultValue, isOptional, lazy } = schema[ctxSymbol];
+
+  // An optional schema on the way settles it: a missing value stays missing there.
+  while (defaultValue === undefined && !isOptional && lazy && !lazy.withoutDefault && !visited.has(lazy.typeName)) {
+    visited.add(lazy.typeName);
+    ({ defaultValue, isOptional, lazy } = _resolveLazy(lazy)[ctxSymbol]);
+  }
+
+  return defaultValue !== undefined;
+}

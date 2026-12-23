@@ -1,6 +1,6 @@
 import { WithDefault, WithObject, WithUndefined } from '../../commonTypes';
 import { CommonSchema, ObjectShapeSchemaType, WithoutBrand } from '../../core';
-import { ctxSymbol } from '../../helpers/constants';
+import { _dropDefault } from '../../helpers/dropDefault';
 import { ObjectSchema } from './index';
 import { _objectFrom, _shapeOf } from './pick';
 import { setOwnProperty } from '../../helpers/setOwnProperty';
@@ -12,13 +12,6 @@ type PartialShape<T extends ObjectShapeSchemaType> = { [K in keyof T]: WithUndef
 
 // Without the brand that says the schema fills itself in; every other schema keeps its type as it is.
 type WithoutDefault<T> = T extends WithDefault<unknown> ? WithoutBrand<T, 'validation_default'> : T;
-
-function relax(schema: CommonSchema): CommonSchema {
-  const relaxed = schema.clone();
-  // Removed before `optional()`, which refuses a schema that has one.
-  delete relaxed[ctxSymbol].defaultValue;
-  return relaxed.optional();
-}
 
 /**
  * @description Creates a new object schema in which every property is optional.
@@ -51,7 +44,7 @@ export function partial<T extends ObjectShapeSchemaType>(
   const relaxed: ObjectShapeSchemaType = {};
 
   for (const [key, valueSchema] of Object.entries(shape)) {
-    setOwnProperty(relaxed, key, relax(valueSchema));
+    setOwnProperty(relaxed, key, _dropDefault(valueSchema, true));
   }
 
   return _objectFrom(schema, relaxed, true) as unknown as WithObject<ObjectSchema, PartialShape<T>>;

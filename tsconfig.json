@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/tsconfig",
-  "display": "Node 20",
+  "display": "bguard",
   "compilerOptions": {
     "lib": [
       "es2023"
@@ -13,16 +13,12 @@
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,
     "moduleResolution": "node16",
-    "sourceMap": true,
-    "strictNullChecks": true,
-    "noImplicitAny": true,
     "types": [
       "jest",
       "node"
     ],
     "resolveJsonModule": true,
     "strictPropertyInitialization": false,
-    "baseUrl": ".",
     "noUncheckedIndexedAccess": true,
     "noEmit": true
   },

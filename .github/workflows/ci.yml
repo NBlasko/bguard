@@ -8,11 +8,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     # bguard has no runtime dependencies and ships for every maintained Node, so it is tested on the
-    # maintenance LTS (22) and the active LTS (24). Releases are built on 24.
+    # maintenance LTS lines (22, until April 2027, and 24) and the active LTS (26). Releases are built on 26.
     strategy:
       fail-fast: false
       matrix:
-        node: ['22.x', '24.x']
+        node: ['22.x', '24.x', '26.x']
     steps:
       - name: checkout
         uses: actions/checkout@v7
@@ -40,9 +40,9 @@ jobs:
       - name: test:coverage
         run: npm run test:coverage
 
-      # Once per commit: two matrix jobs reporting the same commit would overwrite each other.
+      # Once per commit: several matrix jobs reporting the same commit would overwrite each other.
       - name: coveralls
-        if: matrix.node == '24.x'
+        if: matrix.node == '26.x'
         uses: coverallsapp/github-action@v2
         with:
           github-token: ${{ secrets.github_token }}

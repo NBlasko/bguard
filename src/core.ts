@@ -1,4 +1,4 @@
-import { _admits, _admitsDirectly } from './helpers/admits';
+import { _admits, _admitsDirectly, _hasDefault } from './helpers/admits';
 import { isValidDateInner } from './helpers/isValidDateInner';
 import { _cloneValue } from './helpers/cloneValue';
 import { _timeOf } from './helpers/intrinsics';
@@ -25,6 +25,7 @@ import { getTranslationByLocale } from './translationMap';
 import { ctxSymbol } from './helpers/constants';
 import { pickPath } from './helpers/pickPath';
 import { setOwnProperty } from './helpers/setOwnProperty';
+import { _dropDefault } from './helpers/dropDefault';
 import { _readProperty } from './helpers/readProperty';
 import { _resolveLazy } from './helpers/resolveLazy';
 import { defaultMaxUnionAttempts, UnionMemo } from './helpers/unionMemo';
@@ -94,6 +95,14 @@ interface DefaultCheck {
   readOutside: boolean;
 }
 
+/** A default that stands in for a missing value, so the rules inside it can read what it holds. */
+export interface FilledIn {
+  path: readonly PropertyKey[];
+  value: unknown;
+  /** The default this one was filled in under, if any. */
+  outer?: FilledIn;
+}
+
 /** Ends such a rule, which `runOnDefault` then ignores. */
 function leaveRule(check: DefaultCheck): never {
   check.readOutside = true;
@@ -139,6 +148,8 @@ export class ExceptionContext {
     public readonly defaultCheck?: DefaultCheck,
     /** How often unions may be tried at one location. See `defaultMaxUnionAttempts`. */
     public readonly maxUnionAttempts: number = defaultMaxUnionAttempts,
+    /** The defaults this location lies in. See `ref`. */
+    public readonly filledIn?: FilledIn,
   ) {}
 
   /**
@@ -149,19 +160,41 @@ export class ExceptionContext {
    * has to be re-pointed at the real list or its issues would be collected where nobody reads them.
    */
   withErrors(errors?: ValidationErrorData[]) {
+    return this.derive(errors, this.unionMemo, this.pending, this.meta, this.filledIn);
+  }
+
+  /** The same location, inside a default that was just put there. */
+  withDefault(value: unknown) {
+    const filledIn = { path: this.path, value, outer: this.filledIn };
+    return this.derive(this.errors, this.unionMemo, this.pending, this.meta, filledIn);
+  }
+
+  /** The same location, for trying a member of a union. See `tryMembers`. */
+  forMember(errors: ValidationErrorData[], unionMemo: UnionMemo, pending?: PendingValidation[], meta?: MetaContext) {
+    return this.derive(errors, unionMemo, pending, meta, this.filledIn);
+  }
+
+  private derive(
+    errors: ValidationErrorData[] | undefined,
+    unionMemo: UnionMemo | undefined,
+    pending: PendingValidation[] | undefined,
+    meta: MetaContext | undefined,
+    filledIn: FilledIn | undefined,
+  ) {
     return new ExceptionContext(
       this.initialReceived,
       this.t,
       this.pathToError,
       errors,
-      this.meta,
+      meta,
       this.path,
-      this.pending,
+      pending,
       this.refReads,
       this.maxDepth,
-      this.unionMemo,
+      unionMemo,
       this.defaultCheck,
       this.maxUnionAttempts,
+      filledIn,
     );
   }
 
@@ -200,6 +233,7 @@ export class ExceptionContext {
       this.unionMemo?.at(pathSegment),
       this.defaultCheck,
       this.maxUnionAttempts,
+      this.filledIn,
     );
   }
 
@@ -238,7 +272,8 @@ export class ExceptionContext {
    * ```
    *
    * Both forms read the value the parse STARTED with, before any `transformBeforeValidation`, so a
-   * cross-property comparison means the same thing however the value is later reshaped.
+   * cross-property comparison means the same thing however the value is later reshaped. The exception is a
+   * rule inside a `default()` that was used: it reads what the default holds, as if that had been sent.
    */
   public ref(path: string): unknown;
   public ref<T, V>(pick: (root: T) => V): V;
@@ -322,9 +357,14 @@ export class ExceptionContext {
       toPath: segments,
     });
 
-    let ref: unknown = this.initialReceived;
+    // Under a default that was used, its contents stand in for whatever the input has there. The innermost
+    // one that the path leads into comes first in the chain.
+    let filled = this.filledIn;
+    while (filled && !filled.path.every((key, index) => String(key) === segments[index])) filled = filled.outer;
 
-    for (const el of segments) {
+    let ref: unknown = filled ? filled.value : this.initialReceived;
+
+    for (const el of segments.slice(filled?.path.length)) {
       // A path that runs past the end of the data yields undefined. Indexing straight into it threw
       // a TypeError, which parseOrFail turned into a bare 'Something unexpected happened' with no
       // indication of which assert or which path was at fault.
@@ -458,6 +498,8 @@ interface MembersOutcome {
 /** An outcome with the value it was reached for, as it was before the union's own transforms. */
 export interface UnionOutcome extends MembersOutcome {
   received: unknown;
+  /** The default it lies in: the rules inside may read that, so the outcome holds only there. */
+  filledIn?: FilledIn;
 }
 
 /** Tries the members in order; the first that reports nothing wins. */
@@ -492,24 +534,11 @@ function tryMembers(
     const pending: PendingValidation[] = [];
     // Each member is tried against a context that collects instead of throwing, so a member that
     // does not match is not fatal. Only a member that produces nothing wins.
-    const attemptCtx = new ExceptionContext(
-      exCtx.initialReceived,
-      exCtx.t,
-      exCtx.pathToError,
-      attemptErrors,
-      meta,
-      // Carried over, so an async validation inside the winning member keeps the right location.
-      exCtx.path,
-      exCtx.pending && pending,
-      // NOT held back like the errors and the pending validations are. A read is a fact about what
-      // ran, and a member that loses still read what it read — so recording it keeps the graph on
-      // the safe side, where a dependency is known rather than missed. See `refTracking.ts`.
-      exCtx.refReads,
-      exCtx.maxDepth,
-      memo,
-      exCtx.defaultCheck,
-      exCtx.maxUnionAttempts,
-    );
+    //
+    // `refReads` is NOT held back like the errors and the pending validations are. A read is a fact about
+    // what ran, and a member that loses still read what it read — so recording it keeps the graph on
+    // the safe side, where a dependency is known rather than missed. See `refTracking.ts`.
+    const attemptCtx = exCtx.forMember(attemptErrors, memo, exCtx.pending && pending, meta);
 
     if (lazyName !== undefined) memo.tryingNull.add(lazyName);
     try {
@@ -540,7 +569,9 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
   }
 
   if (receivedValue === undefined) {
-    if (schemaData.defaultValue === undefined) {
+    // Passed on when it is the schema behind a lazy one that has the default.
+    const isFilledBehind = schemaData.defaultValue === undefined && _hasDefault(schema);
+    if (schemaData.defaultValue === undefined && !isFilledBehind) {
       if (!_admits(schema, 'isOptional')) exCtx.addIssue('Required', receivedValue, 'c:optional');
       return receivedValue;
     }
@@ -549,7 +580,10 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
     // every parse the same array or object, so mutating one result changed what later parses gave
     // back. Validation rebuilds the containers a schema declares, but not a Date, nor anything under a
     // schema that does not walk it, so the default is copied here; see `_cloneValue`.
-    receivedValue = _cloneValue(schemaData.defaultValue);
+    if (!isFilledBehind) {
+      receivedValue = _cloneValue(schemaData.defaultValue);
+      exCtx = exCtx.withDefault(receivedValue);
+    }
   }
 
   // Checked here, AFTER absence has been dealt with, and that placement is the whole subtlety. An
@@ -606,7 +640,9 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
   }
 
   if (schemaData.lazy) {
-    const resolved = _resolveLazy(schemaData.lazy);
+    const resolved = schemaData.lazy.withoutDefault
+      ? (schemaData.lazy.relaxed ??= _dropDefault(_resolveLazy(schemaData.lazy), schemaData.isOptional))
+      : _resolveLazy(schemaData.lazy);
     const errorsBefore = exCtx.errors?.length;
     const parsedLazy = innerCheck(resolved, receivedValue, exCtx);
 
@@ -614,7 +650,8 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
     // schema behind it, and only if that one passed: until then the value is not known to be of the type
     // they are written for.
     if (parsedLazy !== undefined && parsedLazy !== null && exCtx.errors?.length === errorsBefore)
-      runValidations(schemaData, parsedLazy, exCtx);
+      // Given nothing, the value is the default behind this schema, which its rules may read as well.
+      runValidations(schemaData, parsedLazy, receivedValue === undefined ? exCtx.withDefault(parsedLazy) : exCtx);
 
     return parsedLazy;
   }
@@ -652,14 +689,18 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
     // over `unknown` and run before any member is tried. Not for null, which no assertion is given.
     if (receivedValue !== null) runValidations(schemaData, receivedValue, exCtx);
 
-    let outcome = exCtx.unionMemo?.recall(schema, untransformed);
+    let outcome = exCtx.unionMemo?.recall(schema, untransformed, exCtx.filledIn);
     if (!outcome) {
       // Thrown even when errors are collected: inside a union an issue only means that a member did not
       // match, and the parse would go on to the next one. Nothing short of leaving bounds the work.
       if (exCtx.unionMemo?.spend(exCtx.maxUnionAttempts) === false)
         exCtx.withErrors(undefined).addIssue(exCtx.maxUnionAttempts, receivedValue, 'c:unionAttempts');
 
-      outcome = { received: untransformed, ...tryMembers(schemaData.union, receivedValue, exCtx, schemaData.meta) };
+      outcome = {
+        received: untransformed,
+        filledIn: exCtx.filledIn,
+        ...tryMembers(schemaData.union, receivedValue, exCtx, schemaData.meta),
+      };
       // A union may fail for null only because a member that leads back to it was left out.
       const partial = !outcome.matched && exCtx.unionMemo?.tryingNull.size;
       if (typeof receivedValue === 'object' && !partial) exCtx.unionMemo?.remember(schema, outcome);
@@ -774,7 +815,7 @@ function innerCheck(schema: CommonSchema, receivedValue: unknown, exCtx: Excepti
         !_admits(valueOfSchema, 'isOptional') &&
         // A property with a default is not missing: innerCheck substitutes the value below. The
         // check used to run first and reject it, so default() could never apply to a property.
-        valueSchemaData.defaultValue === undefined
+        !_hasDefault(valueOfSchema)
       ) {
         // Reported at the property's own path, not the container's. Reporting it on the container
         // gave every missing property the same empty path, so neither an error list nor a Standard
@@ -838,6 +879,10 @@ export interface LazySchemaType {
   resolved?: CommonSchema;
   /** Set by `required()`: the property has to be there even if the schema behind this one is optional. */
   isRequired?: boolean;
+  /** Set by `partial()`: a default behind this one is not used. */
+  withoutDefault?: boolean;
+  /** The schema behind this one without its default, made when `withoutDefault` first needs it. */
+  relaxed?: CommonSchema;
 }
 
 export interface ValidatorContext {
@@ -882,7 +927,7 @@ function cloneValidatorContext(ctx: ValidatorContext): ValidatorContext {
   if (ctx.union) next.union = [...ctx.union];
   if (ctx.record) next.record = { ...ctx.record };
   if (ctx.tuple) next.tuple = [...ctx.tuple];
-  if (ctx.lazy) next.lazy = { ...ctx.lazy };
+  if (ctx.lazy) next.lazy = { ...ctx.lazy, relaxed: undefined };
   if (ctx.transformListBefore) next.transformListBefore = [...ctx.transformListBefore];
   if (ctx.meta) next.meta = { ...ctx.meta };
 
@@ -1010,9 +1055,10 @@ export class CommonSchema {
     } catch (e) {
       throw new BuildSchemaError((e as Error).message);
     }
-    // Reached only by a union with an optional member; anything else has rejected undefined above. A default
-    // that is undefined, or that a member turns into it, would supply nothing.
-    if (checked === undefined) throw new BuildSchemaError('Default value cannot be undefined');
+    // Reached by a union with an optional member, or a lazy schema with a default behind it; anything else has
+    // rejected undefined above. A default that is undefined, or that a member turns into it, supplies nothing.
+    if (defaultValue === undefined || checked === undefined)
+      throw new BuildSchemaError('Default value cannot be undefined');
 
     const next = this.clone();
     // Copied, so changing the value passed in afterwards — at any depth — does not change the schema.
