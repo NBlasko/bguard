@@ -1,4 +1,4 @@
-import type { CommonSchema, UnionOutcome } from '../core';
+import type { CommonSchema, FilledIn, UnionOutcome } from '../core';
 
 /**
  * How many times unions may be validated anew at ONE location of the input before the parse is abandoned,
@@ -45,9 +45,9 @@ export class UnionMemo {
   }
 
   /** The outcome of a union for the same value, by identity, as it was before the union's transforms. */
-  recall(schema: CommonSchema, received: unknown): UnionOutcome | undefined {
+  recall(schema: CommonSchema, received: unknown, filledIn?: FilledIn): UnionOutcome | undefined {
     const known = this.outcomes?.get(schema);
-    return known?.received === received ? known : undefined;
+    return known && known.received === received && known.filledIn === filledIn ? known : undefined;
   }
 
   remember(schema: CommonSchema, outcome: UnionOutcome): void {

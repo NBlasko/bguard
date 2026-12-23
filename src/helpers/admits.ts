@@ -52,11 +52,12 @@ export const _mayBeAbsent = (schema: CommonSchema): boolean => _admitsDirectly(s
 /** Whether a missing value is filled in: by the schema's own default, or by that of the schema behind a `lazy`. */
 export function _hasDefault(schema: CommonSchema): boolean {
   const visited = new Set<string>();
-  let { defaultValue, lazy } = schema[ctxSymbol];
+  let { defaultValue, isOptional, lazy } = schema[ctxSymbol];
 
-  while (defaultValue === undefined && lazy && !lazy.withoutDefault && !visited.has(lazy.typeName)) {
+  // An optional schema on the way settles it: a missing value stays missing there.
+  while (defaultValue === undefined && !isOptional && lazy && !lazy.withoutDefault && !visited.has(lazy.typeName)) {
     visited.add(lazy.typeName);
-    ({ defaultValue, lazy } = _resolveLazy(lazy)[ctxSymbol]);
+    ({ defaultValue, isOptional, lazy } = _resolveLazy(lazy)[ctxSymbol]);
   }
 
   return defaultValue !== undefined;
